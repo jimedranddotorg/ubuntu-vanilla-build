@@ -1,5 +1,7 @@
 # Ubuntu Vanilla ISO & Image Builder (No Snap)
 
+[![skills.sh](https://skills.sh/b/jimedranddotorg/ubuntu-vanilla-build)](https://skills.sh/jimedranddotorg/ubuntu-vanilla-build)
+
 Build bootable Ubuntu or Pop!_OS live ISOs and ready-to-boot disk images from a minimal `debootstrap` base, with `snapd` and Snap store plugins blocked by APT pinning (`Pin-Priority: -1`).
 
 > [!NOTE]
@@ -105,10 +107,14 @@ cd scripts/
 - **Pacstall**: Installed by default (`--no-pacstall` to skip) by adding the Chaotic PPR APT repository (`https://pacstall.dev/q/ppr`) and installing `pacstall` via `apt-get`.
 - **Optional pre-installs** (default off unless cloud image): `--fwupd`, `--openssh-server` (regenerates unique host keys on first boot), `--cockpit` (from `-backports`), `--ubuntu-studio` (desktop only), and `--system76-driver` (Pop!_OS only).
 
-### Security (AppArmor or SELinux, Ubuntu only)
-- `--security=apparmor|selinux` (or `TARGET_SECURITY=apparmor|selinux`): Choose the Mandatory Access Control framework on **Ubuntu** builds (`build.sh`, `build-img.sh`, `build-vm.sh`, `build-removable.sh`; Pop!_OS builds remain untouched and reject `--security=selinux`).
-  - **`apparmor`** (default): Keeps Ubuntu's standard `apparmor` setup.
-  - **`selinux`**: Purges `apparmor` userspace cleanly, installs `selinux-basics`, `selinux-policy-default`, `selinux-utils`, `policycoreutils`, `checkpolicy`, `setools`, and `auditd`, and writes `/etc/default/grub.d/60-selinux.cfg` (`apparmor=0 security=selinux`). Live ISOs boot with `noautorelabel` to avoid relabeling the read-only SquashFS session, while installed systems (via Calamares, Unofficial CLI Installer, or disk images) touch `/.autorelabel` so the first boot relabels the persistent filesystem automatically in `permissive` mode (switch to enforcing afterward with `sudo selinux-config-enforcing`).
+### Security: AppArmor to SELinux Migration (Installed Ubuntu Systems)
+- Built Ubuntu ISOs and disk images always ship with standard **AppArmor** enabled so `casper`, `NetworkManager`, and desktop services run cleanly out of the box.
+- Every Ubuntu build includes `scripts/ubuntu-selinux-migrate` at `/usr/local/bin/ubuntu-selinux-migrate` (Pop!_OS builds remain untouched). After installing Ubuntu to disk and booting into the installed system, run:
+  ```bash
+  sudo ubuntu-selinux-migrate
+  sudo reboot
+  ```
+  The script updates the system, installs `selinux-basics`, `selinux-policy-default`, `selinux-utils`, `policycoreutils`, `checkpolicy`, `setools`, and `auditd`, configures `/etc/default/grub.d/60-selinux.cfg` (`apparmor=0 security=selinux`), safely disables AppArmor, and touches `/.autorelabel` so the next boot relabels the persistent filesystem in `permissive` mode. Afterward you can check `sestatus`, switch to enforcing with `sudo ubuntu-selinux-migrate --enforcing`, inspect state with `--status`, or revert cleanly to AppArmor with `--revert`.
 
 ---
 
@@ -197,6 +203,24 @@ Verify generated checksums and test boot images in QEMU:
 ```bash
 sha256sum -c <artifact>.sha256
 qemu-system-x86_64 -cdrom <ubuntu.iso> -m 4096 -enable-kvm
+```
+
+---
+
+## Agent Skills for Local Machine Builds (`skills.sh`)
+
+This repository ships 4 modular agent skills under `skills/` so coding agents (Claude Code, OpenCode, Codex, Cursor, Gemini CLI, etc.) can run and troubleshoot local builds directly on your machine:
+
+| Skill | Purpose |
+| --- | --- |
+| [`ubuntu-popos-live-builder`](./skills/ubuntu-popos-live-builder/SKILL.md) | Root orchestrator for local host preflight, disk space checks, interactive/`--advanced` builds, macOS container/VM support, GNU `screen` queues, and QEMU verification. |
+| [`ubuntu-popos-desktop-and-cosmic`](./skills/ubuntu-popos-desktop-and-cosmic/SKILL.md) | Configures DEs, Pop!_OS COSMIC, upgrade-safe Pop!_OS APT pinning, `popos-migrate-branding`, Snap-blocking rules, Helium/Brave/Firefox browsers, Pacstall, and build hooks. |
+| [`ubuntu-popos-tiny-core-mode`](./skills/ubuntu-popos-tiny-core-mode/SKILL.md) | Builds and operates the Tiny Core-inspired `--profile=tiny` edition (`tce-load`, `tce-ab`, `filetool`, `toram` RAM boot). |
+| [`ubuntu-popos-installers-and-security`](./skills/ubuntu-popos-installers-and-security/SKILL.md) | Configures `install-system`, `scripts/calamares*`, openSUSE-style Btrfs + Snapper, `ubuntu-selinux-migrate` (post-install AppArmor to SELinux migration), and disk image exports. |
+
+Install all skills via `skills.sh`:
+```bash
+npx skills add jimedranddotorg/ubuntu-vanilla-build -g
 ```
 
 ---

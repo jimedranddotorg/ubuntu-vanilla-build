@@ -40,7 +40,7 @@ jobs:
 
       - name: Syntax check (bash -n)
         run: |
-          bash -n start-here.sh scripts/lib/*.sh scripts/build*.sh scripts/cli-installer/install-system scripts/popos-migrate-branding
+          bash -n start-here.sh scripts/lib/*.sh scripts/build*.sh scripts/cli-installer/install-system scripts/popos-migrate-branding scripts/ubuntu-selinux-migrate
 
       - name: Static analysis (shellcheck)
         run: |
@@ -48,7 +48,7 @@ jobs:
             sudo apt-get update && sudo apt-get install -y shellcheck
           fi
           jobs="$(nproc 2>/dev/null || echo 2)"
-          printf '%s\0' start-here.sh scripts/build*.sh scripts/cli-installer/install-system scripts/popos-migrate-branding \
+          printf '%s\0' start-here.sh scripts/build*.sh scripts/cli-installer/install-system scripts/popos-migrate-branding scripts/ubuntu-selinux-migrate \
             | xargs -0 -n 1 -P "$jobs" shellcheck -x -P scripts
           shellcheck -s bash -e SC2034 -x -P scripts/lib scripts/lib/*.sh
 
@@ -116,10 +116,6 @@ jobs:
           ! ./scripts/build-popos.sh --advanced --no-interactive --release=noble --arch=arm64 --kernel=system76 - >/dev/null 2>&1
           ! ./scripts/build.sh --advanced --no-interactive --release=noble --desktop=cosmic --kernel=generic - >/dev/null 2>&1
           ! ./scripts/build.sh --advanced --no-interactive --release=resolute --desktop=cosmic --kernel=generic - >/dev/null 2>&1
-
-          # SELinux security option is Ubuntu-only and rejects invalid values.
-          ! ./scripts/build-popos.sh --advanced --no-interactive --release=noble --security=selinux --kernel=generic - >/dev/null 2>&1
-          ! ./scripts/build.sh --advanced --no-interactive --release=noble --security=smack --kernel=generic - >/dev/null 2>&1
 
           # ARM64 disk images reject hybrid BIOS+UEFI firmware.
           ! ./scripts/build-removable.sh --advanced --no-interactive --release=noble --arch=arm64 --firmware=hybrid --kernel=generic - >/dev/null 2>&1

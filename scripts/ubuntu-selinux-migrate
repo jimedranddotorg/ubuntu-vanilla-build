@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# ubuntu-selinux-migrate -- Migrate an installed Ubuntu system from AppArmor to
+# SELinux (permissive first with /.autorelabel, optional enforcing switch, and
+# clean --revert back to AppArmor).
+
+set -Eeuo pipefail
+
+SELINUX_GRUB_CFG="/etc/default/grub.d/60-selinux.cfg"
+UBOOT_SELINUX_CFG="/etc/u-boot-menu/conf.d/selinux.conf"
+SELINUX_CFG="/etc/selinux/config"
+
+ACTION="apply"
+DO_UPGRADE=1
+KEEP_APPARMOR_PKGS=0
+FORCE=0
+
+usage() {
+    cat <<'EOF'
+ubuntu-selinux-migrate - Migrate an installed Ubuntu system from AppArmor to SELinux.
+
+USAGE
+  sudo ubuntu-selinux-migrate [options]
+
+OPTIONS
+  --skip-upgrade       Skip 'apt-get update && apt-get upgrade -y' before installing SELinux
+  --keep-apparmor-pkgs Keep apparmor packages installed (only disable via apparmor=0)
+  --enforcing          Switch /etc/selinux/config to enforcing (run after reboot + relabel)
+  --force              Allow --enforcing even if SELinux is not yet active/relabeled
+  --status             Show current AppArmor / SELinux status and boot configuration
+  --revert             Revert GRUB & SELinux config back to AppArmor and re-enable it
+  -h, --help           Show this help and exit
+
+TYPICAL WORKFLOW
+  1. Install Ubuntu normally and boot into the installed system.
+  2. Run: sudo ubuntu-selinux-migrate
+  3. Reboot once so systemd runs /.autorelabel and brings up SELinux (permissive).
+  4. Verify services (NetworkManager, login, etc.) and AVC logs:
+       sestatus && sudo ausearch -m avc -ts boot
+  5. Optional: switch to enforcing mode:
+       sudo ubuntu-selinux-migrate --enforcing
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --skip-upgrade)       DO_UPGRADE=0; shift ;;
+        --keep-apparmor-pkgs) KEEP_APPARMOR_PKGS=1; shift ;;
+        --enforcing)          ACTION="enforcing"; shift ;;
+        --force)              FORCE=1; shift ;;
+        --status)             ACTION="status"; shift ;;
+        --revert)             ACTION="revert"; shift ;;
+        -h|--help)            usage; exit 0 ;;
+        *)
+            echo "ERROR: Unknown option '$1'. Run '$0 --help' for usage." >&2
+            exit 1
+            ;;
+    esac
+done
+
+require_root() {
+    if [[ "$(id -u)" -ne 0 ]]; then
+        echo "ERROR: This script must be run as root (try: sudo ${0##*/})." >&2
+        exit 1
+    fi
+}
+
+_os_release_val() {
+    local key="$1" file="${2:-/etc/os-release}"
+    [[ -r "$file" ]] || return 0
+    awk -F= -v k="$key" '$1 == k {gsub(/^"|"$/, "", $2); print $2; exit}' "$file"
+}
+
+check_installed_ubuntu() {
+    if grep -qw 'boot=casper' /proc/cmdline 2>/dev/null; then
+        echo "ERROR: Detected a live ISO session (boot=casper)." >&2
+        echo "       Install Ubuntu to disk and reboot before running ${0##*/}." >&2
+        exit 1
+    fi
+    local root_fstype=""
+    root_fstype="$(findmnt -n -o FSTYPE / 2>/dev/null || stat -f -c %T / 2>/dev/null || true)"
+    case "$root_fstype" in
+        overlay|overlayfs|aufs|tmpfs|squashfs)
+            echo "ERROR: Root filesystem is '${root_fstype}' (live/ephemeral session)." >&2
+            echo "       Run ${0##*/} on an installed persistent Ubuntu system." >&2
+            exit 1
+            ;;
+    esac
+
+    if [[ ! -r /etc/os-release ]]; then
+        echo "ERROR: /etc/os-release is missing." >&2
+        exit 1
+    fi
+    local oid olike
+    oid="$(_os_release_val ID)"
+    olike="$(_os_release_val ID_LIKE)"
+    if [[ "$oid" == "pop" ]]; then
+        echo "ERROR: This script is intended for Ubuntu systems only (detected Pop!_OS)." >&2
+        exit 1
+    fi
+    if [[ "$oid" != "ubuntu" && "$olike" != *ubuntu* ]]; then
+        echo "ERROR: Unsupported OS (ID='${oid:-unknown}', ID_LIKE='${olike:-}'). Expected Ubuntu." >&2
+        exit 1
+    fi
+}
+
+apt_install_available() {
+    local label="$1"
+    shift
+    local pkg candidate sim_out
+    local -a installable=()
+    for pkg in "$@"; do
+        candidate="$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
+        [[ -z "$candidate" || "$candidate" == "(none)" ]] && continue
+        sim_out="$(apt-get -s install -y "$pkg" 2>&1)" || continue
+        if [[ "$sim_out" == Inst\ snapd* || "$sim_out" == *$'\nInst snapd '* || "$sim_out" == *$'\nInst snapd:'* ]]; then
+            continue
+        fi
+        installable+=("$pkg")
+    done
+    if ((${#installable[@]})); then
+        echo "=====> ${label}: installing ${installable[*]}"
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "${installable[@]}"
+    fi
+}
+
+refresh_bootloaders() {
+    if command -v update-grub >/dev/null 2>&1; then
+        update-grub
+    elif command -v grub-mkconfig >/dev/null 2>&1 && [[ -d /boot/grub ]]; then
+        grub-mkconfig -o /boot/grub/grub.cfg
+    fi
+    if [[ -d /usr/share/u-boot-menu ]] && command -v u-boot-update >/dev/null 2>&1; then
+        u-boot-update || true
+    fi
+}
+
+apply_migration() {
+    require_root
+    check_installed_ubuntu
+
+    if [[ "$DO_UPGRADE" -eq 1 ]]; then
+        echo "=====> Running apt-get update && apt-get upgrade -y..."
+        DEBIAN_FRONTEND=noninteractive apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
+    else
+        echo "=====> Refreshing APT package index..."
+        DEBIAN_FRONTEND=noninteractive apt-get update
+    fi
+
+    local pol_cand
+    pol_cand="$(apt-cache policy selinux-policy-default 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
+    if [[ -z "$pol_cand" || "$pol_cand" == "(none)" ]]; then
+        if command -v add-apt-repository >/dev/null 2>&1; then
+            echo "=====> Enabling Ubuntu universe repository for SELinux packages..."
+            add-apt-repository -y universe
+            DEBIAN_FRONTEND=noninteractive apt-get update
+        else
+            echo "ERROR: selinux-policy-default has no APT candidate (ensure Ubuntu 'universe' component is enabled)." >&2
+            exit 1
+        fi
+    fi
+
+    echo "=====> Installing SELinux packages (selinux-basics, selinux-policy-default, policycoreutils, auditd)..."
+    DEBIAN_FRONTEND=noninteractive apt-get install -y \
+        selinux-basics \
+        selinux-policy-default \
+        selinux-utils \
+        policycoreutils \
+        checkpolicy \
+        setools \
+        auditd
+    apt_install_available "SELinux Python utilities" policycoreutils-python-utils
+
+    if dpkg -s apparmor >/dev/null 2>&1; then
+        echo "=====> Disabling AppArmor..."
+        systemctl disable apparmor.service >/dev/null 2>&1 || true
+        if [[ "$KEEP_APPARMOR_PKGS" -eq 0 ]]; then
+            if ! apt-get -s purge -y apparmor apparmor-profiles apparmor-utils 2>/dev/null \
+                | awk '/^Remv / {print $2}' | grep -vxE 'apparmor(-profiles|-utils|-profiles-extra)?' | grep -q .; then
+                DEBIAN_FRONTEND=noninteractive apt-get purge -y apparmor apparmor-profiles apparmor-utils || true
+            else
+                echo "  WARN  Keeping apparmor package because another installed package depends on it; kernel arg apparmor=0 will disable it." >&2
+            fi
+        fi
+    fi
+
+    echo "=====> Configuring ${SELINUX_CFG} (SELINUX=permissive, SELINUXTYPE=default)..."
+    install -d /etc/selinux
+    if [[ ! -f "$SELINUX_CFG" ]]; then
+        cat <<'EOF' > "$SELINUX_CFG"
+SELINUX=permissive
+SELINUXTYPE=default
+SETLOCALDEFS=0
+EOF
+    else
+        sed -i -e 's/^SELINUX=.*/SELINUX=permissive/' -e 's/^SELINUXTYPE=.*/SELINUXTYPE=default/' "$SELINUX_CFG"
+    fi
+
+    echo "=====> Configuring GRUB kernel parameters (apparmor=0 security=selinux)..."
+    install -d /etc/default/grub.d
+    cat <<'EOF' > "$SELINUX_GRUB_CFG"
+# SELinux kernel parameters (managed by ubuntu-selinux-migrate)
+case " ${GRUB_CMDLINE_LINUX:-} " in
+    *" apparmor=0 "*) ;;
+    *) GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX:+${GRUB_CMDLINE_LINUX} }apparmor=0" ;;
+esac
+case " ${GRUB_CMDLINE_LINUX:-} " in
+    *" security=selinux "*) ;;
+    *) GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX:+${GRUB_CMDLINE_LINUX} }security=selinux" ;;
+esac
+EOF
+
+    if [[ -d /usr/share/u-boot-menu ]]; then
+        install -d "$(dirname "$UBOOT_SELINUX_CFG")"
+        # shellcheck disable=SC2016
+        printf '%s\n' 'U_BOOT_PARAMETERS="apparmor=0 security=selinux $U_BOOT_PARAMETERS"' > "$UBOOT_SELINUX_CFG"
+    fi
+
+    refresh_bootloaders
+
+    echo "=====> Marking filesystem for first-boot relabel (/.autorelabel)..."
+    touch /.autorelabel
+
+    echo
+    echo "=====> SELinux migration prepared (permissive mode)."
+    echo "  Next steps:"
+    echo "    1. Reboot now:            sudo reboot"
+    echo "       (The system will relabel filesystems on first boot and reboot once.)"
+    echo "    2. Verify after reboot:   sestatus && sudo ausearch -m avc -ts boot"
+    echo "    3. Optional enforcing:    sudo ubuntu-selinux-migrate --enforcing"
+    echo "    4. Revert if needed:      sudo ubuntu-selinux-migrate --revert"
+}
+
+switch_enforcing() {
+    require_root
+    check_installed_ubuntu
+
+    if [[ ! -f "$SELINUX_CFG" ]]; then
+        echo "ERROR: ${SELINUX_CFG} not found. Run 'sudo ${0##*/}' and reboot first." >&2
+        exit 1
+    fi
+    if [[ "$FORCE" -ne 1 ]]; then
+        if ! command -v selinuxenabled >/dev/null 2>&1 || ! selinuxenabled; then
+            echo "ERROR: SELinux is not active in the running kernel yet." >&2
+            echo "       Reboot to complete relabeling first (or pass --force)." >&2
+            exit 1
+        fi
+        if [[ -e /.autorelabel ]]; then
+            echo "ERROR: /.autorelabel is still pending. Reboot to finish filesystem relabeling first (or pass --force)." >&2
+            exit 1
+        fi
+    fi
+
+    sed -i -e 's/^SELINUX=.*/SELINUX=enforcing/' "$SELINUX_CFG"
+    if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled && command -v setenforce >/dev/null 2>&1; then
+        setenforce 1
+    fi
+    echo "=====> SELinux mode set to enforcing in ${SELINUX_CFG}."
+    show_status
+}
+
+revert_to_apparmor() {
+    require_root
+    check_installed_ubuntu
+
+    if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+        if [[ "$(getenforce 2>/dev/null || true)" == "Enforcing" ]]; then
+            echo "=====> Switching running SELinux kernel to Permissive for safe revert..."
+            setenforce 0 || true
+        fi
+    fi
+
+    echo "=====> Removing SELinux GRUB/U-Boot kernel parameters and /.autorelabel..."
+    rm -f "$SELINUX_GRUB_CFG" "$UBOOT_SELINUX_CFG" /.autorelabel
+    if [[ -f /etc/default/grub ]]; then
+        sed -i -e 's/ *apparmor=0//g' -e 's/ *security=selinux//g' -e 's/ *selinux=1//g' /etc/default/grub
+    fi
+    if [[ -f "$SELINUX_CFG" ]]; then
+        sed -i -e 's/^SELINUX=.*/SELINUX=disabled/' "$SELINUX_CFG"
+    fi
+
+    echo "=====> Restoring AppArmor..."
+    DEBIAN_FRONTEND=noninteractive apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y apparmor
+    systemctl enable apparmor.service >/dev/null 2>&1 || true
+
+    refresh_bootloaders
+
+    echo
+    echo "=====> Reverted to AppArmor. Reboot to re-activate AppArmor LSM: sudo reboot"
+}
+
+show_status() {
+    echo "=== Ubuntu AppArmor / SELinux Status ==="
+    if [[ -r /etc/os-release ]]; then
+        echo "  OS               : $(_os_release_val PRETTY_NAME)"
+    fi
+    if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+        echo "  Active LSM       : SELinux ($(getenforce 2>/dev/null || echo unknown))"
+    elif command -v aa-enabled >/dev/null 2>&1 && aa-enabled --quiet 2>/dev/null; then
+        echo "  Active LSM       : AppArmor (enabled)"
+    elif [[ -d /sys/kernel/security/apparmor ]]; then
+        echo "  Active LSM       : AppArmor"
+    else
+        echo "  Active LSM       : neither AppArmor nor SELinux active"
+    fi
+    if [[ -r "$SELINUX_CFG" ]]; then
+        echo "  SELINUX config   : $(awk -F= '/^SELINUX=/ {print $2; exit}' "$SELINUX_CFG") (type=$(awk -F= '/^SELINUXTYPE=/ {print $2; exit}' "$SELINUX_CFG"))"
+    else
+        echo "  SELINUX config   : not configured"
+    fi
+    if [[ -f "$SELINUX_GRUB_CFG" ]]; then
+        echo "  GRUB SELinux cfg : ${SELINUX_GRUB_CFG} present"
+    else
+        echo "  GRUB SELinux cfg : absent (AppArmor default)"
+    fi
+    echo "  /.autorelabel    : $([[ -e /.autorelabel ]] && echo "pending (relabels next SELinux boot)" || echo "not set")"
+    if command -v ausearch >/dev/null 2>&1 && [[ -r /var/log/audit/audit.log ]]; then
+        local avc_count
+        avc_count="$(ausearch -m avc -ts boot 2>/dev/null | grep -c '^type=AVC' || true)"
+        echo "  Boot AVC denials : ${avc_count}"
+    fi
+}
+
+case "$ACTION" in
+    status)    show_status ;;
+    apply)     apply_migration ;;
+    enforcing) switch_enforcing ;;
+    revert)    revert_to_apparmor ;;
+esac

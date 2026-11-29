@@ -46,3 +46,4 @@ Examples:
 - `calamares/` and `calamares-popos/` provide identical Calamares module flows (`settings.conf`, `modules/*.conf`, `i18n/SUPPORTED`, and distro `branding/`). Both exclude `ubiquity` and `"^live-*"` regex removals, and configure btrfs with `compress=zstd:1`.
 - `cli-installer/install-system` is automatically installed to `/usr/local/bin/install-system` on every built ISO.
 - `popos-migrate-branding` is installed to `/usr/local/bin/popos-migrate-branding` on every Pop!_OS ISO and disk image for post-upgrade Pop!_OS identity branding (and can also run standalone on plain Ubuntu).
+- `ubuntu-selinux-migrate` is installed to `/usr/local/bin/ubuntu-selinux-migrate` on every Ubuntu ISO and disk image for migrating an installed Ubuntu system from AppArmor to SELinux (`--enforcing`, `--status`, `--revert`).

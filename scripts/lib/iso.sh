@@ -311,14 +311,10 @@ function build_image() {
 
     local tiny_toram_entry=""
     if is_tiny_profile; then
-        local _tiny_mac=""
-        if [[ "$UVB_DISTRO" == "ubuntu" && "${TARGET_SECURITY:-apparmor}" == "selinux" ]]; then
-            _tiny_mac=" apparmor=0 security=selinux noautorelabel"
-        fi
         tiny_toram_entry="$(cat <<TORAM_EOF
 
 menuentry "${GRUB_LIVEBOOT_LABEL} (Tiny Core RAM Mode — Copy to RAM / toram)" {
-    linux /casper/vmlinuz boot=casper toram nopersistent${_tiny_mac} quiet ---
+    linux /casper/vmlinuz boot=casper toram nopersistent quiet ---
     initrd /casper/initrd
 }
 TORAM_EOF
@@ -419,10 +415,6 @@ fi
 EOF
         fi
     elif [[ "$arch" == "arm64" ]]; then
-        local live_mac_args=""
-        if [[ "$UVB_DISTRO" == "ubuntu" && "${TARGET_SECURITY:-apparmor}" == "selinux" ]]; then
-            live_mac_args=" apparmor=0 security=selinux noautorelabel"
-        fi
         cat <<EOF > boot/grub/grub.cfg
 search --set=root --file /${iso_marker}
 
@@ -433,13 +425,13 @@ set default="0"
 set timeout=30
 
 menuentry "$GRUB_LIVEBOOT_LABEL" {
-    linux /casper/vmlinuz boot=casper nopersistent${live_mac_args} quiet splash ---
+    linux /casper/vmlinuz boot=casper nopersistent quiet splash ---
     initrd /casper/initrd
 }
 ${tiny_toram_entry}
 
 menuentry "Check the disc for defects" {
-    linux /casper/vmlinuz boot=casper integrity-check${live_mac_args} quiet splash ---
+    linux /casper/vmlinuz boot=casper integrity-check quiet splash ---
     initrd /casper/initrd
 }
 
@@ -452,10 +444,6 @@ menuentry "Test memory with Memtest86+ (UEFI ARM64)" {
 }
 EOF
     else
-        local live_mac_args=""
-        if [[ "$UVB_DISTRO" == "ubuntu" && "${TARGET_SECURITY:-apparmor}" == "selinux" ]]; then
-            live_mac_args=" apparmor=0 security=selinux noautorelabel"
-        fi
         cat <<EOF > boot/grub/grub.cfg
 search --set=root --file /${iso_marker}
 
@@ -466,13 +454,13 @@ set default="0"
 set timeout=30
 
 menuentry "$GRUB_LIVEBOOT_LABEL" {
-    linux /casper/vmlinuz boot=casper nopersistent${live_mac_args} quiet splash ---
+    linux /casper/vmlinuz boot=casper nopersistent quiet splash ---
     initrd /casper/initrd
 }
 ${tiny_toram_entry}
 
 menuentry "Check the disc for defects" {
-    linux /casper/vmlinuz boot=casper integrity-check${live_mac_args} quiet splash ---
+    linux /casper/vmlinuz boot=casper integrity-check quiet splash ---
     initrd /casper/initrd
 }
 
@@ -743,10 +731,6 @@ function iso_print_build_result() {
         echo "    CLI/TTY-only ISO: boots to a live TTY console; run 'sudo install-system'."
     elif [[ "${TARGET_INSTALLER:-calamares}" == "cli" ]]; then
         echo "    Desktop uses CLI installer: open a terminal and run 'sudo install-system'."
-    fi
-    if [[ "$UVB_DISTRO" == "ubuntu" && "${TARGET_SECURITY:-apparmor}" == "selinux" ]]; then
-        echo "    SELinux enabled: installed system auto-relabels on first boot (permissive);"
-        echo "    switch to enforcing afterward with 'sudo selinux-config-enforcing'."
     fi
     echo
     if declare -F popos_print_cosmic_note >/dev/null 2>&1; then

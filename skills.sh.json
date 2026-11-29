@@ -1,0 +1,28 @@
+{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "notGrouped": "bottom",
+  "groupings": [
+    {
+      "title": "Local Build Orchestrator",
+      "description": "End-to-end local machine workflow for building Snap-free Vanilla Ubuntu & Pop!_OS Live ISOs, Cloud .img, VM images, and removable USB images (amd64 & arm64).",
+      "skills": [
+        "ubuntu-popos-live-builder"
+      ]
+    },
+    {
+      "title": "Customization, COSMIC & Profiles",
+      "description": "Desktop environments, Pop!_OS COSMIC & upgrade-safe pinning, Tiny Core CLI profile (tce-load/filetool/toram), browsers (Helium/Brave/Firefox), Pacstall, and hooks.",
+      "skills": [
+        "ubuntu-popos-desktop-and-cosmic",
+        "ubuntu-popos-tiny-core-mode"
+      ]
+    },
+    {
+      "title": "Installers, Btrfs, SELinux & Disk Exports",
+      "description": "Offline 7-step CLI/TUI installer (install-system), Calamares configs, openSUSE-style Btrfs + Snapper, post-install SELinux migration (ubuntu-selinux-migrate), and disk images.",
+      "skills": [
+        "ubuntu-popos-installers-and-security"
+      ]
+    }
+  ]
+}

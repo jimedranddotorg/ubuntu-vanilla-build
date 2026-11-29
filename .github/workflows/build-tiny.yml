@@ -52,13 +52,6 @@ on:
           - networkd
           - network-manager
         default: networkd
-      security:
-        description: "Security MAC framework (Ubuntu only: apparmor or selinux)"
-        type: choice
-        options:
-          - apparmor
-          - selinux
-        default: apparmor
       openssh_server:
         description: "OpenSSH server (auto = enabled on cloud img, off otherwise)"
         type: choice
@@ -182,7 +175,6 @@ jobs:
       IN_OUTPUT: ${{ inputs.output }}
       IN_RELEASE: ${{ inputs.release }}
       IN_NETWORK_STACK: ${{ inputs.network_stack }}
-      IN_SECURITY: ${{ inputs.security }}
       IN_OPENSSH_SERVER: ${{ inputs.openssh_server }}
       IN_PACSTALL: ${{ inputs.pacstall }}
       IN_FIRMWARE: ${{ inputs.firmware }}
@@ -254,10 +246,6 @@ jobs:
             "--kernel=${IN_KERNEL}"
             "--network=${IN_NETWORK_STACK}"
           )
-
-          if [[ "$IN_DISTRO" == "ubuntu" ]]; then
-            args+=("--security=${IN_SECURITY}")
-          fi
 
           if [[ "$IN_PACSTALL" == "true" ]]; then
             args+=(--pacstall)
