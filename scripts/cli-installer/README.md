@@ -9,7 +9,7 @@ Every ISO built by `scripts/build.sh` and `scripts/build-popos.sh` installs this
 Run from a TTY or terminal on the booted live media:
 
 ```bash
-sudo install-system
+sudo install-system [--tui | --cli | --no-color | --help]
 ```
 
 To test a newer copy directly from a checkout:
@@ -19,9 +19,19 @@ chmod +x scripts/cli-installer/install-system
 sudo ./scripts/cli-installer/install-system
 ```
 
-At startup, choose between the Ubiquity-style `whiptail`/`dialog` TUI wizard (with Ubuntu/Pop!_OS orange branding and an installation progress bar) or plain text prompts.
+At startup, the installer launches directly into the `whiptail`/`dialog` TUI wizard (with high-contrast Ubuntu or Pop!_OS theming, `<Back>` navigation, and a live installation gauge) or lets you switch to clean, structured CLI prompts.
 
-## What It Configures
+## Navigation & Wizard Flow
+
+- **7-Step Guided Wizard**:
+  1. **Welcome & Interface** (`TUI` or `CLI`)
+  2. **Language & Locale** (curated common UTF-8 locales up front + instant search/filter across all 100 locales from `scripts/calamares/i18n/SUPPORTED`)
+  3. **Keyboard Layout** (auto-suggests layout from chosen locale; supports any XKB `layout` or `layout:variant`)
+  4. **Timezone** (auto-detects current/country timezone and groups cities by geographic region)
+  5. **Disk & Partitions** (select target drive first, then choose automatic GPT layout or manual `cfdisk` partitioning)
+  6. **User Account & Hostname** (auto-suggests username from full name; validates hostname and password)
+  7. **Review & Summary** (inspect all settings, jump back to edit any individual step, or confirm disk write)
+- **Step Back Anywhere**: Choose `<Back>` in TUI dialogs or type `back` (`b`) at any CLI prompt to return to the previous step without losing your entries.
 
 - **Locale & keyboard**: curated UTF-8 list synced with `scripts/calamares/i18n/SUPPORTED` and XKB layout configuration.
 - **Timezone**: tries NTP via `timedatectl` when online, falls back offline.

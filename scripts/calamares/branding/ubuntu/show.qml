@@ -65,7 +65,7 @@ Presentation
 
     Slide
     {
-        centeredText: qsTr( "Flatpak with Flathub is installed, and the app store uses it: GNOME builds ship gnome-software-plugin-flatpak, KDE Plasma builds ship Discover with the Flatpak backend. Vendor APT sources for Brave, Librewolf, and Mozilla Firefox are always configured; which browsers are preinstalled depends on how this ISO was built. Pacstall is included via the upstream official script when enabled at build time (the default)." )
+        centeredText: qsTr( "Flatpak with Flathub is installed, and the app store uses it: GNOME builds ship gnome-software-plugin-flatpak, KDE Plasma builds ship Discover with the Flatpak backend. Vendor APT sources for Helium, Brave, Librewolf, and Mozilla Firefox are always configured; which browsers are preinstalled depends on how this ISO was built. Pacstall is included via the upstream official script when enabled at build time (the default)." )
     }
 
     Slide

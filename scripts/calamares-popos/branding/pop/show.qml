@@ -141,7 +141,7 @@ Presentation
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
             color: "#F6F6F6"
-            text: qsTr( "Flatpak with Flathub is installed. Vendor APT sources for Brave, Librewolf, and Mozilla Firefox are always configured; which of those browsers are preinstalled depends on how this ISO was built. Pacstall is included via the upstream official script when enabled at build time (the default). Browsers present on the live system are kept after installation." )
+            text: qsTr( "Flatpak with Flathub is installed. Vendor APT sources for Helium, Brave, Librewolf, and Mozilla Firefox are always configured; which of those browsers are preinstalled depends on how this ISO was built. Pacstall is included via the upstream official script when enabled at build time (the default). Browsers present on the live system are kept after installation." )
         }
         Rectangle {
             width: 56; height: 4; radius: 2

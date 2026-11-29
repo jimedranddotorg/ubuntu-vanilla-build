@@ -59,7 +59,8 @@ Interactive builds ask for the CPU architecture right after the release choice (
 `start-here.sh` asks for the interface mode (clean CLI prompts or `whiptail`/`dialog` TUI), checks available disk space, optionally queues multiple builds in detached GNU `screen` sessions when free space is at least `2x` the single-build requirement, installs missing host dependencies, and invokes the selected builder.
 
 ### Build in GitHub Actions
-Trigger **Actions -> Build Ubuntu / Pop!_OS Image** (`.github/workflows/build-image.yml`) via `workflow_dispatch` to select distro, output artifact, release, architecture (`ubuntu-24.04` for `amd64`, native `ubuntu-24.04-arm` for `arm64`), desktop, kernel, browsers, and disk options from a form. Built images and checksums are uploaded directly as workflow artifacts.
+- **Build Ubuntu / Pop!_OS Image** (`.github/workflows/build-image.yml`): Trigger via `workflow_dispatch` to select distro, output artifact, release, architecture (`ubuntu-24.04` for `amd64`, native `ubuntu-24.04-arm` for `arm64`), profile (`desktop`, `cli`, or `tiny`), desktop, kernel, browsers (`helium` on by default, `brave_channel`, `firefox_variant`, `librewolf`, `thunderbird`), and disk options.
+- **Build Tiny CLI Image (Ubuntu / Pop!_OS)** (`.github/workflows/build-tiny.yml`): Dedicated `workflow_dispatch` workflow for building `--profile=tiny` images, supporting single targets or parallel matrix builds across `distro=both` (`ubuntu` + `popos`) and `arch=both` (`amd64` + `arm64`).
 
 To invoke a builder directly:
 ```bash
@@ -74,9 +75,16 @@ cd scripts/
 
 ## Profiles, Desktops, and Packages
 
-### Profiles (`--profile=desktop|cli`)
+### Profiles (`--profile=desktop|cli|tiny`)
 - **`desktop`** (default): Installs a desktop environment, Plymouth, Flatpak + Flathub, vendor browser APT repositories, and Calamares (for ISOs).
 - **`cli`**: Installs a text-console system with `netplan.io` + `systemd-networkd` (or NetworkManager via `--network=network-manager`), no display server, no GUI browsers or browser repos, and no Calamares. CLI ISOs boot to TTY1 and include `/usr/local/bin/install-system` for installing to disk.
+- **`tiny`** (**Tiny Core-style CLI**): Ultra-stripped text-console variant for both Ubuntu and Pop!_OS:
+  - **Hybrid Boot (RAM + Standard)**: Live ISOs include both a **Standard Live Mode** entry (low-RAM friendly) and a **Tiny Core RAM Mode (`toram`)** entry in GRUB (loads the compressed SquashFS completely into RAM so the boot medium can be unplugged), plus `/usr/local/bin/install-system` for installing to disk.
+  - **Aggressive Size Stripping**: Skips `ubuntu-standard`, `linux-firmware` (at build time via `--no-install-recommends`), `man-db`, and `info`; enforces `APT::Install-Recommends "false"` and `dpkg` `path-exclude` rules for `/usr/share/man`, `/usr/share/doc` (retaining `copyright`), `/usr/share/info`, and `/var/lib/apt/lists`; and compresses `initrd` and SquashFS with `xz`.
+  - **Tiny Core Utilities**:
+    - `tce-load` (`tc-pkg`) & `tce-ab`: On-demand APT/cache application loader and interactive app browser (`tce-load -wi <pkg>`, `tce-load -w <pkg>`, `tce-load -i <pkg>`, `tce-load -s <query>`, `tce-load --firmware`, `tce-load --clean-ram`) with `/etc/tce/onboot.lst` tracking.
+    - `filetool` (`filetool.sh`): Persistence backup & restore utility (`sudo filetool -b`, `sudo filetool -r`, `filetool -d`, `filetool -s`) that archives paths in `/opt/.filetool.lst` (excluding `/opt/.xfiletool.lst`) to `mydata.tgz` on a partition labeled `TCE`, `PERSIST`, or `writable`, paired with `uvb-tiny-restore.service` for automatic boot-time restore.
+    - **Tiny Core-style Status MOTD**: Login banner showing boot mode (`RAM [toram]`, `Live Media`, or `Disk`), kernel, live RAM usage, rootfs usage, IPv4 address, and quick commands.
 
 ### Desktop choices
 - `gnome` (`vanilla-gnome-desktop` + `gnome-console`; `--no-install-recommends` by default, or enable recommends via prompt/`TARGET_GNOME_INSTALL_RECOMMENDS=1`; includes `gnome-software-plugin-flatpak`)
@@ -89,7 +97,8 @@ cd scripts/
 
 ### Browsers, Pacstall, and Optional Tools
 - **Browser APT sources** (desktop profile):
-  - Brave (`brave-browser-release.sources`, `--brave=none|release|origin`, default `release`)
+  - Helium (`helium.list`, `--helium` / `--no-helium`, default pre-installed `helium-bin`)
+  - Brave (`brave-browser-release.sources`, `--brave=none|release|origin`, default `none`)
   - LibreWolf (`repo.librewolf.net` `.list`, `--librewolf` / `--no-librewolf`)
   - Mozilla Firefox (`packages.mozilla.org` deb822 `.sources` + `ppa:mozillateam/ppa`, `--firefox`, `--firefox-esr`, `--thunderbird`)
   - Pop!_OS native Firefox deb (`--firefox-popos` on Pop!_OS builders; verified from `apt.pop-os.org`, >10 MB, no `snapd` dependency)

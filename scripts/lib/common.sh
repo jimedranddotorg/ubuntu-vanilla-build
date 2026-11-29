@@ -2,6 +2,9 @@
 # Shared configuration, host lifecycle, debootstrap, chroot preparation,
 # package customization, and CLI/TUI resolution for ubuntu-vanilla-build.
 
+# shellcheck source=/dev/null
+source "$(dirname "${BASH_SOURCE[0]}")/tiny.sh"
+
 UVB_SYSTEM_WORKSPACE_PARENT="/var/cache/ubuntu-vanilla-build"
 HOST_ABORT_CLEANUP_DONE=0
 DATE="$(TZ="UTC" date +"%y%m%d-%H%M%S")"
@@ -378,7 +381,14 @@ function normalize_desktop_variant() {
     case "$desktop" in
         kde) desktop="kde-plasma" ;;
         pop-cosmic) desktop="cosmic" ;;
+        tiny|tiny-cli|tinycore)
+            export TARGET_IMAGE_PROFILE="tiny"
+            desktop="cli"
+            ;;
     esac
+    if is_cli_like_profile; then
+        desktop="cli"
+    fi
     if [[ ! "$desktop" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
         if [[ "$UVB_DISTRO" == "popos" ]]; then
             ui_err "TARGET_DESKTOP must be a slug like cli, cosmic, gnome, xfce, lxde, lxqt, mate, cinnamon, budgie, or kde-plasma (got: '${TARGET_DESKTOP:-}')."
@@ -402,7 +412,9 @@ function default_target_name() {
     if [[ "${TARGET_UBUNTU_VERSION:-}" == "devel" && "$version" == "devel" ]]; then
         version="devel"
     fi
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" ]]; then
+    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "tiny" ]]; then
+        flavor="tiny"
+    elif [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" ]]; then
         flavor="cli"
     else
         flavor="${TARGET_DESKTOP:-gnome}"
@@ -540,7 +552,12 @@ function install_desktop_browsers() {
 
     install -d /usr/share/keyrings /etc/apt/sources.list.d /etc/apt/preferences.d
 
-    echo "=====> Browser APT sources: Brave release, LibreWolf, Mozilla"
+    echo "=====> Browser APT sources: Helium, Brave release, LibreWolf, Mozilla"
+    curl -fsSL https://raw.githubusercontent.com/imputnet/helium-linux/main/pubkey.asc \
+        | gpg --dearmor --yes -o /usr/share/keyrings/helium.gpg
+    echo "deb [signed-by=/usr/share/keyrings/helium.gpg] https://pkg.helium.computer/deb stable main" \
+        | tee /etc/apt/sources.list.d/helium.list >/dev/null
+
     curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg \
         https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
     curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources \
@@ -595,7 +612,14 @@ EOF
 
     apt-get update
 
-    case "${TARGET_BRAVE_CHANNEL:-release}" in
+    if [[ "${TARGET_HELIUM:-1}" == "1" ]]; then
+        echo "=====> install: Helium (helium-bin)"
+        apt-get install -y helium-bin
+    else
+        echo "=====> Helium: not pre-installed (APT repo remains)"
+    fi
+
+    case "${TARGET_BRAVE_CHANNEL:-none}" in
         release)
             echo "=====> install: Brave stable"
             apt-get install -y brave-browser
@@ -957,7 +981,12 @@ EOF
         echo "=====> Cockpit: not pre-installed"
     fi
 
-    apt-get install -y git vim nano less
+    if is_tiny_profile; then
+        apt-get install -y --no-install-recommends nano less iproute2 iputils-ping
+        install_tiny_core_suite
+    else
+        apt-get install -y git vim nano less
+    fi
 
     if [[ "${TARGET_DESKTOP:-gnome}" != "cli" ]]; then
         apt-get install -y flatpak
@@ -1414,7 +1443,8 @@ function run_chroot() {
         TARGET_KDE_PACKAGE="${TARGET_KDE_PACKAGE:-kde-standard}" \
         TARGET_MATE_PACKAGE="${TARGET_MATE_PACKAGE:-mate-desktop-environment}" \
         TARGET_MATE_EXTRAS="${TARGET_MATE_EXTRAS:-0}" \
-        TARGET_BRAVE_CHANNEL="${TARGET_BRAVE_CHANNEL:-release}" \
+        TARGET_HELIUM="${TARGET_HELIUM:-1}" \
+        TARGET_BRAVE_CHANNEL="${TARGET_BRAVE_CHANNEL:-none}" \
         TARGET_LIBREWOLF="${TARGET_LIBREWOLF:-0}" \
         TARGET_FIREFOX="${TARGET_FIREFOX:-0}" \
         TARGET_FIREFOX_ESR="${TARGET_FIREFOX_ESR:-0}" \
@@ -1484,6 +1514,8 @@ EOF
 
     echo "$TARGET_NAME" > /etc/hostname
 
+    configure_tiny_chroot_policies
+
     apt-get update
 
     block_snapd
@@ -1506,6 +1538,7 @@ function finish_up() {
     echo "=====> finish_up"
 
     unblock_fwupd
+    unblock_tiny_build_pins
     rm -f /etc/ssh/ssh_host_*
     truncate -s 0 /etc/machine-id
     [[ "$UVB_OUTPUT_KIND" == "iso" ]] && rm -f /.autorelabel
@@ -1645,19 +1678,23 @@ function resolve_arch_choice() {
 function resolve_profile_choice() {
     if [[ -z "${TARGET_IMAGE_PROFILE:-}" ]]; then
         if prompts_enabled; then
-            ui_menu "Build profile" "Select desktop-ready or CLI/TTY-only profile:" "desktop" \
+            ui_menu "Build profile" "Select desktop, standard CLI, or Tiny Core-style CLI profile:" "desktop" \
                 "desktop" "Full graphical desktop environment" \
-                "cli"     "CLI / TTY only (no desktop, browsers, or GUI apps)"
+                "cli"     "CLI / TTY only (no desktop, browsers, or GUI apps)" \
+                "tiny"    "Tiny Core-style CLI (ultra-stripped, RAM+Live boot, tce-load + filetool)"
             export TARGET_IMAGE_PROFILE="$UI_REPLY"
         else
             export TARGET_IMAGE_PROFILE="desktop"
         fi
     fi
     export TARGET_IMAGE_PROFILE="${TARGET_IMAGE_PROFILE,,}"
+    case "$TARGET_IMAGE_PROFILE" in
+        tiny-cli|tinycore|core) export TARGET_IMAGE_PROFILE="tiny" ;;
+    esac
 
-    if [[ "$TARGET_IMAGE_PROFILE" == "cli" ]]; then
-        if [[ -n "${TARGET_DESKTOP:-}" && "${TARGET_DESKTOP,,}" != "cli" ]]; then
-            ui_warn "CLI/TTY-only profile selected -- ignoring desktop '${TARGET_DESKTOP}'."
+    if is_cli_like_profile; then
+        if [[ -n "${TARGET_DESKTOP:-}" && "${TARGET_DESKTOP,,}" != "cli" && "${TARGET_DESKTOP,,}" != "tiny" ]]; then
+            ui_warn "${TARGET_IMAGE_PROFILE^^} profile selected -- ignoring desktop '${TARGET_DESKTOP}'."
         fi
         export TARGET_DESKTOP="cli"
         if [[ "$UVB_OUTPUT_KIND" == "iso" ]]; then
@@ -1678,7 +1715,7 @@ function resolve_network_stack_choice() {
         esac
     fi
 
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" != "cli" ]]; then
+    if ! is_cli_like_profile; then
         if [[ "${TARGET_NETWORK_STACK:-}" == "networkd" ]]; then
             ui_warn "Desktop profile always uses NetworkManager -- ignoring network stack 'networkd'."
         fi
@@ -1872,7 +1909,8 @@ function interactive_toggle_pick() {
 }
 
 function resolve_browser_selection() {
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" ]]; then
+    if is_cli_like_profile; then
+        export TARGET_HELIUM=0
         export TARGET_BRAVE_CHANNEL="none"
         export TARGET_LIBREWOLF=0
         export TARGET_FIREFOX=0
@@ -1882,16 +1920,29 @@ function resolve_browser_selection() {
         return 0
     fi
 
+    if [[ -z "${TARGET_HELIUM+x}" ]]; then
+        if prompts_enabled; then
+            if ui_confirm "Helium Browser: Pre-install helium-bin?" y; then
+                export TARGET_HELIUM=1
+            else
+                export TARGET_HELIUM=0
+            fi
+            ui_ok "TARGET_HELIUM=$TARGET_HELIUM"
+        else
+            export TARGET_HELIUM=1
+        fi
+    fi
+
     if [[ -z "${TARGET_BRAVE_CHANNEL:-}" ]]; then
         if prompts_enabled; then
-            ui_menu "Brave Browser" "Choose Brave channel (APT repo is always configured):" "release" \
+            ui_menu "Brave Browser" "Choose Brave channel (APT repo is always configured):" "none" \
+                "none"    "Skip Brave pre-installation" \
                 "release" "Brave Stable (brave-browser)" \
-                "origin"  "Brave Origin (minimalist privacy-focused build)" \
-                "none"    "Skip Brave pre-installation"
+                "origin"  "Brave Origin (minimalist privacy-focused build)"
             export TARGET_BRAVE_CHANNEL="$UI_REPLY"
             ui_ok "TARGET_BRAVE_CHANNEL=$TARGET_BRAVE_CHANNEL"
         else
-            export TARGET_BRAVE_CHANNEL="release"
+            export TARGET_BRAVE_CHANNEL="none"
         fi
     fi
 
@@ -1936,6 +1987,7 @@ function resolve_browser_selection() {
         fi
     fi
 
+    export TARGET_HELIUM="${TARGET_HELIUM:-1}"
     export TARGET_LIBREWOLF="${TARGET_LIBREWOLF:-0}"
     export TARGET_FIREFOX="${TARGET_FIREFOX:-0}"
     export TARGET_FIREFOX_ESR="${TARGET_FIREFOX_ESR:-0}"
@@ -1944,7 +1996,7 @@ function resolve_browser_selection() {
 }
 
 function resolve_ubuntu_studio_choice() {
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" ]]; then
+    if is_cli_like_profile; then
         export TARGET_UBUNTU_STUDIO=0
         return 0
     fi
@@ -1962,6 +2014,19 @@ function resolve_ubuntu_studio_choice() {
 function resolve_pacstall_choice() {
     if [[ -n "${TARGET_PACSTALL+x}" ]]; then
         export TARGET_PACSTALL="${TARGET_PACSTALL:-1}"
+        return 0
+    fi
+    if is_tiny_profile; then
+        if prompts_enabled; then
+            if ui_confirm "Install Pacstall? (Default is No on tiny profile to keep image small)" n; then
+                export TARGET_PACSTALL=1
+            else
+                export TARGET_PACSTALL=0
+            fi
+            ui_ok "TARGET_PACSTALL=$TARGET_PACSTALL"
+        else
+            export TARGET_PACSTALL=0
+        fi
         return 0
     fi
     if prompts_enabled; then
@@ -2056,7 +2121,8 @@ function check_common_settings() {
             exit 1
             ;;
     esac
-    case "${TARGET_BRAVE_CHANNEL:-release}" in
+    assert_bool_var TARGET_HELIUM 1
+    case "${TARGET_BRAVE_CHANNEL:-none}" in
         none|release|origin) ;;
         *)
             ui_err "TARGET_BRAVE_CHANNEL must be none, release, or origin (got: '${TARGET_BRAVE_CHANNEL:-}')."
@@ -2080,9 +2146,9 @@ function check_common_settings() {
     assert_bool_var TARGET_COCKPIT
 
     case "${TARGET_IMAGE_PROFILE:-desktop}" in
-        desktop|cli) ;;
+        desktop|cli|tiny) ;;
         *)
-            ui_err "TARGET_IMAGE_PROFILE must be desktop or cli (got: '${TARGET_IMAGE_PROFILE:-}')."
+            ui_err "TARGET_IMAGE_PROFILE must be desktop, cli, or tiny (got: '${TARGET_IMAGE_PROFILE:-}')."
             exit 1
             ;;
     esac
@@ -2154,7 +2220,7 @@ function load_config_file() {
                 TARGET_UBUNTU_VERSION|TARGET_UBUNTU_MIRROR|TARGET_ARCH|\
                 TARGET_KERNEL_FLAVOR|TARGET_KERNEL_PACKAGE|TARGET_DESKTOP|\
                 TARGET_KDE_PACKAGE|TARGET_MATE_PACKAGE|TARGET_MATE_EXTRAS|\
-                TARGET_BRAVE_CHANNEL|TARGET_LIBREWOLF|\
+                TARGET_HELIUM|TARGET_BRAVE_CHANNEL|TARGET_LIBREWOLF|\
                 TARGET_FIREFOX|TARGET_FIREFOX_ESR|TARGET_FIREFOX_POPOS|\
                 TARGET_THUNDERBIRD|TARGET_UBUNTU_STUDIO|TARGET_PACSTALL|\
                 TARGET_SYSTEM76_DRIVER|TARGET_FWUPD|TARGET_OPENSSH_SERVER|\
@@ -2200,7 +2266,7 @@ function generate_config_wizard() {
 
     local _release _arch _profile _kernel _desktop _kde_pkg _mate_pkg _mate_extras _gnome_rec
     local _network _firmware _alloc _disk_size _user_mode _vm_formats _mirror
-    local _brave _librewolf _firefox _firefox_esr _firefox_popos _thunderbird
+    local _helium _brave _librewolf _firefox _firefox_esr _firefox_popos _thunderbird
     local _pacstall _ubuntu_studio _system76_driver _security _fwupd _openssh _cockpit
     local _locale _keyboard_layout _keyboard_variant _ui_mode _advanced _name _workspace _output _hooks
 
@@ -2228,10 +2294,10 @@ function generate_config_wizard() {
     done
 
     while true; do
-        ui_input "Profile" "Build profile (desktop / cli)" "desktop"
+        ui_input "Profile" "Build profile (desktop / cli / tiny)" "desktop"
         _profile="${UI_REPLY,,}"
-        [[ "$_profile" == "desktop" || "$_profile" == "cli" ]] && break
-        ui_warn "Enter 'desktop' or 'cli'."
+        [[ "$_profile" == "desktop" || "$_profile" == "cli" || "$_profile" == "tiny" ]] && break
+        ui_warn "Enter 'desktop', 'cli', or 'tiny'."
     done
 
     local _def_kernel="generic"
@@ -2286,7 +2352,7 @@ function generate_config_wizard() {
     fi
 
     _network="network-manager"
-    if [[ "$_profile" == "cli" ]]; then
+    if [[ "$_profile" == "cli" || "$_profile" == "tiny" ]]; then
         ui_input "Network stack" "Network stack (networkd / network-manager)" "networkd"
         _network="${UI_REPLY,,}"
     fi
@@ -2325,9 +2391,11 @@ function generate_config_wizard() {
     ui_input "Mirror" "APT mirror URL" "$_def_mirror"
     _mirror="$UI_REPLY"
 
-    _brave="none" _librewolf="0" _firefox="0" _firefox_esr="0" _firefox_popos="0" _thunderbird="0" _ubuntu_studio="0"
+    _helium="0" _brave="none" _librewolf="0" _firefox="0" _firefox_esr="0" _firefox_popos="0" _thunderbird="0" _ubuntu_studio="0"
     if [[ "$_profile" == "desktop" ]]; then
-        ui_input "Brave" "Brave channel (none / release / origin)" "release"
+        ui_input "Helium" "Pre-install Helium browser (helium-bin)? (0/1)" "1"
+        _helium="$UI_REPLY"
+        ui_input "Brave" "Brave channel (none / release / origin)" "none"
         _brave="${UI_REPLY,,}"
         ui_input "LibreWolf" "Pre-install LibreWolf? (0/1)" "0"
         _librewolf="$UI_REPLY"
@@ -2420,6 +2488,7 @@ WIZARD_EOF
             echo "TARGET_MATE_EXTRAS=${_mate_extras}"
             echo ""
             echo "# --- Browsers ---"
+            echo "TARGET_HELIUM=${_helium}"
             echo "TARGET_BRAVE_CHANNEL=${_brave}"
             echo "TARGET_LIBREWOLF=${_librewolf}"
             echo "TARGET_FIREFOX=${_firefox}"
@@ -2451,7 +2520,7 @@ WIZARD_EOF
             echo "TARGET_DISK_SIZE_GB=${_disk_size}"
             echo "TARGET_USER_MODE=${_user_mode}"
             [[ -n "$_vm_formats" ]] && echo "TARGET_VM_FORMATS=${_vm_formats}"
-        elif [[ "$_profile" == "cli" || "$_desktop" == "cosmic" ]]; then
+        elif [[ "$_profile" == "cli" || "$_profile" == "tiny" || "$_desktop" == "cosmic" ]]; then
             echo "TARGET_INSTALLER=cli"
         else
             echo "TARGET_INSTALLER=calamares"
@@ -2503,7 +2572,7 @@ function print_common_help_options() {
     echo "CORE OPTIONS"
     printf '  %-38s %s\n' "--release=${rel_list}" "Target release (prompted on TTY if omitted)"
     printf '  %-38s %s\n' "--arch=amd64|arm64" "Target CPU architecture (default: amd64)"
-    printf '  %-38s %s\n' "--profile=desktop|cli" "Graphical desktop or CLI/TTY-only (default: desktop)"
+    printf '  %-38s %s\n' "--profile=desktop|cli|tiny" "Graphical desktop, CLI, or Tiny Core-style CLI"
     printf '  %-38s %s\n' "--kernel=${kern_list}" "Kernel flavor"
     printf '  %-38s %s\n' "--mirror=URL" "APT mirror (defaults to archive/ports by arch)"
     echo
@@ -2516,7 +2585,8 @@ function print_common_help_options() {
     printf '  %-38s %s\n' "--kde=TIER" "kde-full | kde-standard (default) | kde-plasma-desktop"
     printf '  %-38s %s\n' "--mate=full|core / --[no-]mate-extras" "MATE package tier and optional extras"
     printf '  %-38s %s\n' "--network=networkd|network-manager" "Network stack for CLI profile"
-    printf '  %-38s %s\n' "--brave=none|release|origin" "Brave browser channel (default: release)"
+    printf '  %-38s %s\n' "--[no-]helium" "Pre-install Helium browser (default: yes)"
+    printf '  %-38s %s\n' "--brave=none|release|origin" "Brave browser channel (default: none)"
     printf '  %-38s %s\n' "--[no-]librewolf / --[no-]thunderbird" "Pre-install LibreWolf or Thunderbird"
     printf '  %-38s %s\n' "--[no-]firefox / --[no-]firefox-esr" "Pre-install Mozilla Firefox or Firefox ESR"
     if [[ "$UVB_DISTRO" == "popos" ]]; then
@@ -2592,12 +2662,17 @@ function print_build_summary() {
     else
         disk_image_print_summary_fields
     fi
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" != "cli" ]]; then
+    if ! is_cli_like_profile; then
         local _bs=""
-        case "${TARGET_BRAVE_CHANNEL:-release}" in
-            none)    _bs="Brave: none" ;;
-            release) _bs="Brave: stable" ;;
-            origin)  _bs="Brave: origin" ;;
+        if [[ "${TARGET_HELIUM:-1}" == "1" ]]; then
+            _bs="Helium: helium-bin"
+        else
+            _bs="Helium: none"
+        fi
+        case "${TARGET_BRAVE_CHANNEL:-none}" in
+            none)    _bs="${_bs}; Brave: none" ;;
+            release) _bs="${_bs}; Brave: stable" ;;
+            origin)  _bs="${_bs}; Brave: origin" ;;
         esac
         [[ "${TARGET_LIBREWOLF:-0}" == "1" ]] && _bs="${_bs:+${_bs}; }LibreWolf"
         [[ "${TARGET_FIREFOX:-0}" == "1" ]] && _bs="${_bs:+${_bs}; }Firefox"
@@ -2606,6 +2681,8 @@ function print_build_summary() {
         [[ "${TARGET_THUNDERBIRD:-0}" == "1" ]] && _bs="${_bs:+${_bs}; }Thunderbird"
         ui_kv "Browsers"      "$_bs"
         ui_kv "Ubuntu Studio" "${TARGET_UBUNTU_STUDIO:-0}"
+    elif is_tiny_profile; then
+        ui_kv "Tiny CLI mode" "tce-load, tce-ab, filetool (mydata.tgz), RAM+Live boot, stripped docs/firmware"
     fi
     ui_kv "Pacstall (PPR)"  "${TARGET_PACSTALL:-1}"
     [[ "$UVB_DISTRO" == "popos" ]] && ui_kv "System76 driver" "${TARGET_SYSTEM76_DRIVER:-0}"
@@ -2637,7 +2714,7 @@ function _need_opt_val() {
 function host_main() {
     local cli_kernel="" cli_release="" cli_arch="" cli_mirror="" cli_installer=""
     local cli_desktop="" cli_kde="" cli_mate="" cli_mate_extras_set=0 cli_mate_extras=0
-    local cli_brave="" cli_librewolf_set=0 cli_librewolf=0
+    local cli_helium_set=0 cli_helium=0 cli_brave="" cli_librewolf_set=0 cli_librewolf=0
     local cli_firefox_set=0 cli_firefox=0 cli_firefox_esr_set=0 cli_firefox_esr=0
     local cli_firefox_popos_set=0 cli_firefox_popos=0 cli_thunderbird_set=0 cli_thunderbird=0
     local cli_ubuntustudio_set=0 cli_ubuntustudio=0 cli_pacstall_set=0 cli_pacstall=0
@@ -2672,6 +2749,8 @@ function host_main() {
             --mate)               _need_opt_val $# "$1"; cli_mate="$2"; shift 2 ;;
             --mate-extras)        cli_mate_extras_set=1; cli_mate_extras=1; shift ;;
             --no-mate-extras)     cli_mate_extras_set=1; cli_mate_extras=0; shift ;;
+            --helium)             cli_helium_set=1; cli_helium=1; shift ;;
+            --no-helium)          cli_helium_set=1; cli_helium=0; shift ;;
             --brave=*)            cli_brave="${1#--brave=}"; shift ;;
             --brave)              _need_opt_val $# "$1"; cli_brave="$2"; shift 2 ;;
             --librewolf)          cli_librewolf_set=1; cli_librewolf=1; shift ;;
@@ -2808,6 +2887,7 @@ function host_main() {
     [[ -n "$cli_kde" ]]                && export TARGET_KDE_PACKAGE="$cli_kde"
     [[ -n "$cli_mate" ]]               && export TARGET_MATE_PACKAGE="$cli_mate"
     [[ "$cli_mate_extras_set" -eq 1 ]] && export TARGET_MATE_EXTRAS="$cli_mate_extras"
+    [[ "$cli_helium_set" -eq 1 ]]      && export TARGET_HELIUM="$cli_helium"
     [[ -n "$cli_brave" ]]              && export TARGET_BRAVE_CHANNEL="$cli_brave"
     [[ "$cli_librewolf_set" -eq 1 ]]   && export TARGET_LIBREWOLF="$cli_librewolf"
     if [[ "$cli_firefox_set" -eq 1 ]]; then
@@ -3033,7 +3113,8 @@ function chroot_main() {
     resolve_mirror_default
     normalize_arch_variant
     normalize_desktop_variant
-    export TARGET_BRAVE_CHANNEL="${TARGET_BRAVE_CHANNEL:-release}"
+    export TARGET_HELIUM="${TARGET_HELIUM:-1}"
+    export TARGET_BRAVE_CHANNEL="${TARGET_BRAVE_CHANNEL:-none}"
     export TARGET_LIBREWOLF="${TARGET_LIBREWOLF:-0}"
     export TARGET_FIREFOX="${TARGET_FIREFOX:-0}"
     export TARGET_FIREFOX_ESR="${TARGET_FIREFOX_ESR:-0}"

@@ -10,7 +10,7 @@
 # --- Core ---
 # TARGET_UBUNTU_VERSION=noble          # noble | resolute | devel (Ubuntu only; Pop!_OS: noble | resolute)
 # TARGET_ARCH=amd64                    # amd64 | arm64
-# TARGET_IMAGE_PROFILE=desktop         # desktop | cli
+# TARGET_IMAGE_PROFILE=desktop         # desktop | cli | tiny
 # TARGET_UBUNTU_MIRROR=                # Optional override (defaults to archive/ports/pop-os by distro & arch)
 # TARGET_KERNEL_FLAVOR=generic         # Ubuntu: generic | lowlatency ; Pop!_OS: system76 | generic | lowlatency
 # TARGET_KERNEL_PACKAGE=               # Optional explicit kernel metapackage override
@@ -24,7 +24,8 @@
 # TARGET_MATE_EXTRAS=0                 # 0 | 1
 
 # --- Browsers (Desktop profile only) ---
-# TARGET_BRAVE_CHANNEL=release         # none | release | origin
+# TARGET_HELIUM=1                      # 0 | 1 (helium-bin via pkg.helium.computer)
+# TARGET_BRAVE_CHANNEL=none            # none | release | origin
 # TARGET_LIBREWOLF=0                   # 0 | 1
 # TARGET_FIREFOX=0                     # 0 | 1
 # TARGET_FIREFOX_ESR=0                 # 0 | 1
