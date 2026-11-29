@@ -152,8 +152,21 @@ function install_pkg() {
     local -a base_pkgs=(
         sudo
         casper
+        initramfs-tools
+        busybox-initramfs
+        xz-utils
+        zstd
+        udev
+        kmod
+        dbus
+        systemd-resolved
+        iproute2
+        iputils-ping
+        kbd
+        console-setup
         locales
         whiptail
+        fdisk
         gdisk
         mtools
         unzip
@@ -182,8 +195,7 @@ function install_pkg() {
     apt-get install -y "${base_pkgs[@]}" "${net_pkgs[@]}" "${grub_pkgs[@]}"
 
     if is_tiny_profile; then
-        echo "=====> Tiny profile: installing kernel ($TARGET_KERNEL_PACKAGE) with --no-install-recommends (skipping linux-firmware)"
-        apt-get install -y --no-install-recommends "$TARGET_KERNEL_PACKAGE"
+        install_tiny_kernel "$TARGET_KERNEL_PACKAGE"
     else
         echo "=====> installing kernel metapackage: $TARGET_KERNEL_PACKAGE"
         apt-get install -y "$TARGET_KERNEL_PACKAGE"
