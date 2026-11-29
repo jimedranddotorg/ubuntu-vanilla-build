@@ -462,7 +462,9 @@ run_multi_build_wizard() {
         [[ "$q_arch" != "$host_arch" ]] && need_cross=1
 
         ui_menu "Profile (#${idx})" "Select profile:" "desktop" \
-            "desktop" "Graphical desktop" "cli" "CLI / TTY-only"
+            "desktop" "Graphical desktop" \
+            "cli"     "CLI / TTY-only" \
+            "tiny"    "Tiny Core-style CLI (ultra-stripped, RAM+Live boot, tce-load + filetool)"
         q_prof="$UI_REPLY"
 
         if [[ "$q_distro" == "popos" && "$q_arch" == "amd64" ]]; then

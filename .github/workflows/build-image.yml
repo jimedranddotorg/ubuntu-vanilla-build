@@ -40,6 +40,7 @@ on:
         options:
           - desktop
           - cli
+          - tiny
         default: desktop
       desktop:
         description: "Desktop environment (desktop profile only; cosmic is Pop!_OS only)"
@@ -77,14 +78,18 @@ on:
           - lowlatency
           - system76
         default: generic
+      helium:
+        description: "Pre-install Helium browser (desktop profile)"
+        type: boolean
+        default: true
       brave_channel:
         description: "Brave browser channel (desktop profile)"
         type: choice
         options:
+          - none
           - release
           - origin
-          - none
-        default: release
+        default: none
       firefox_variant:
         description: "Firefox variant (firefox-popos is Pop!_OS only)"
         type: choice
@@ -103,9 +108,13 @@ on:
         type: boolean
         default: false
       pacstall:
-        description: "Install Pacstall via Chaotic PPR"
-        type: boolean
-        default: true
+        description: "Install Pacstall via Chaotic PPR (auto = enabled on desktop/cli, disabled on tiny)"
+        type: choice
+        options:
+          - auto
+          - enable
+          - disable
+        default: auto
       openssh_server:
         description: "OpenSSH server (auto enables on cloud img)"
         type: choice
@@ -134,7 +143,7 @@ on:
           - hybrid
         default: auto
       disk_size_gb:
-        description: "Disk image size in GB (blank = 32 GB cloud/vm, 16 GB removable)"
+        description: "Disk image size in GB (blank = 32 GB cloud/vm, 16 GB removable, 8 GB tiny)"
         type: string
         default: ""
       vm_formats:
@@ -149,7 +158,7 @@ on:
           - none
         default: qcow2
       network_stack:
-        description: "CLI profile network stack (auto = networkd for cli)"
+        description: "CLI/Tiny profile network stack (auto = networkd for cli/tiny)"
         type: choice
         options:
           - auto
@@ -165,17 +174,9 @@ on:
         type: string
         default: us
       config_file:
-        description: "Optional repo .cfg path for Advanced Mode custom ISOs (e.g. scripts/build.cfg)"
+        description: "Optional repo .cfg path for Advanced Mode (e.g. scripts/build.cfg, or config-wins:scripts/build.cfg)"
         type: string
         default: ""
-      config_mode:
-        description: "Precedence when config_file is set"
-        type: choice
-        options:
-          - inputs-override-config
-          - config-wins
-          - inputs-only
-        default: inputs-override-config
       advanced_overrides:
         description: "Advanced Mode KEY=VALUE overrides (; or newline-separated, e.g. TARGET_FWUPD=1; TARGET_NAME=custom)"
         type: string
@@ -202,6 +203,7 @@ jobs:
       IN_DESKTOP: ${{ inputs.desktop }}
       IN_DESKTOP_VARIANT: ${{ inputs.desktop_variant }}
       IN_KERNEL: ${{ inputs.kernel }}
+      IN_HELIUM: ${{ inputs.helium }}
       IN_BRAVE_CHANNEL: ${{ inputs.brave_channel }}
       IN_FIREFOX_VARIANT: ${{ inputs.firefox_variant }}
       IN_LIBREWOLF: ${{ inputs.librewolf }}
@@ -217,7 +219,6 @@ jobs:
       IN_LOCALE: ${{ inputs.locale }}
       IN_KEYBOARD_LAYOUT: ${{ inputs.keyboard_layout }}
       IN_CONFIG_FILE: ${{ inputs.config_file }}
-      IN_CONFIG_MODE: ${{ inputs.config_mode }}
       IN_ADVANCED_OVERRIDES: ${{ inputs.advanced_overrides }}
 
     steps:
@@ -283,8 +284,14 @@ jobs:
 
           distro = os.environ["IN_DISTRO"]
           output = os.environ["IN_OUTPUT"]
-          config_file = os.environ["IN_CONFIG_FILE"].strip()
-          config_mode = os.environ["IN_CONFIG_MODE"]
+          config_file_raw = os.environ["IN_CONFIG_FILE"].strip()
+          config_mode = os.environ.get("IN_CONFIG_MODE", "").strip() or "inputs-override-config"
+          config_file = config_file_raw
+          for prefix in ("inputs-override-config:", "config-wins:", "inputs-only:"):
+              if config_file_raw.startswith(prefix):
+                  config_mode = prefix[:-1]
+                  config_file = config_file_raw[len(prefix):].strip()
+                  break
           overrides_raw = os.environ["IN_ADVANCED_OVERRIDES"].strip()
 
           cfg_kv = {}
@@ -308,12 +315,20 @@ jobs:
           override_kv = parse_kv_lines(override_lines, "advanced_overrides") if override_lines else {}
 
           # Build workflow input map.
+          pacstall_in = os.environ["IN_PACSTALL"]
+          if pacstall_in == "enable" or pacstall_in == "true":
+              pacstall_val = "1"
+          elif pacstall_in == "disable" or pacstall_in == "false":
+              pacstall_val = "0"
+          else:
+              pacstall_val = "0" if os.environ["IN_PROFILE"] == "tiny" else "1"
+
           input_kv = {
               "TARGET_UBUNTU_VERSION": os.environ["IN_RELEASE"],
               "TARGET_ARCH": os.environ["IN_ARCH"],
               "TARGET_IMAGE_PROFILE": os.environ["IN_PROFILE"],
               "TARGET_KERNEL_FLAVOR": os.environ["IN_KERNEL"],
-              "TARGET_PACSTALL": "1" if os.environ["IN_PACSTALL"] == "true" else "0",
+              "TARGET_PACSTALL": pacstall_val,
               "TARGET_COCKPIT": "1" if os.environ["IN_COCKPIT"] == "true" else "0",
           }
           if distro == "ubuntu":
@@ -326,6 +341,7 @@ jobs:
               desktop = os.environ["IN_DESKTOP"]
               variant = os.environ["IN_DESKTOP_VARIANT"]
               input_kv["TARGET_DESKTOP"] = desktop
+              input_kv["TARGET_HELIUM"] = "1" if os.environ["IN_HELIUM"] == "true" else "0"
               input_kv["TARGET_BRAVE_CHANNEL"] = os.environ["IN_BRAVE_CHANNEL"]
               input_kv["TARGET_LIBREWOLF"] = "1" if os.environ["IN_LIBREWOLF"] == "true" else "0"
               input_kv["TARGET_THUNDERBIRD"] = "1" if os.environ["IN_THUNDERBIRD"] == "true" else "0"
@@ -351,6 +367,8 @@ jobs:
                   input_kv["TARGET_MATE_EXTRAS"] = "1" if "extras" in variant else "0"
           else:
               input_kv["TARGET_DESKTOP"] = "cli"
+              input_kv["TARGET_HELIUM"] = "0"
+              input_kv["TARGET_BRAVE_CHANNEL"] = "none"
               if os.environ["IN_NETWORK_STACK"] != "auto":
                   input_kv["TARGET_NETWORK_STACK"] = os.environ["IN_NETWORK_STACK"]
 
@@ -398,7 +416,7 @@ jobs:
                       continue
                   if k in ff_keys and cfg_has_ff:
                       continue
-                  if k == "TARGET_DESKTOP" and cfg_kv.get("TARGET_IMAGE_PROFILE") == "cli":
+                  if k == "TARGET_DESKTOP" and cfg_kv.get("TARGET_IMAGE_PROFILE") in ("cli", "tiny"):
                       continue
                   merged[k] = v
               merged.update(override_kv)
@@ -418,7 +436,7 @@ jobs:
           arch = merged.get("TARGET_ARCH", "amd64")
           prof = merged.get("TARGET_IMAGE_PROFILE", "desktop")
           kern = merged.get("TARGET_KERNEL_FLAVOR", "generic")
-          desk = merged.get("TARGET_DESKTOP", "cli" if prof == "cli" else "gnome")
+          desk = merged.get("TARGET_DESKTOP", "cli" if prof in ("cli", "tiny") else "gnome")
           fw = merged.get("TARGET_FIRMWARE", "uefi")
           vm_fmt = merged.get("TARGET_VM_FORMATS", "qcow2")
 
@@ -462,6 +480,8 @@ jobs:
               envf.write(f"RESOLVED_DESKTOP={desk}\n")
               envf.write(f"RESOLVED_KERNEL={kern}\n")
               envf.write(f"RESOLVED_VM_FORMATS={vm_fmt}\n")
+              envf.write(f"RESOLVED_CONFIG_MODE={config_mode}\n")
+              envf.write(f"RESOLVED_CONFIG_FILE={config_file}\n")
           PY
 
       - name: Install host build dependencies
@@ -533,7 +553,7 @@ jobs:
             echo "- **Target**: \`${IN_DISTRO} / ${IN_OUTPUT}\`"
             echo "- **Release / Arch**: \`${RESOLVED_RELEASE} / ${RESOLVED_ARCH}\`"
             echo "- **Profile / Kernel**: \`${RESOLVED_PROFILE} (${RESOLVED_DESKTOP}) / ${RESOLVED_KERNEL}\`"
-            echo "- **Config Mode**: \`${IN_CONFIG_MODE}\`${IN_CONFIG_FILE:+ (\`${IN_CONFIG_FILE}\`)}"
+            echo "- **Config Mode**: \`${RESOLVED_CONFIG_MODE}\`${RESOLVED_CONFIG_FILE:+ (\`${RESOLVED_CONFIG_FILE}\`)}"
             echo ""
             echo "### Resolved Advanced Mode Configuration"
             echo '```ini'

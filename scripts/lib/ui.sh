@@ -66,10 +66,10 @@ function uvb_apply_tui_theme() {
 
     if [[ "$d" == "popos" ]]; then
         export UVB_BRAND_TITLE="Pop!_OS"
-        export NEWT_COLORS="root=,black:border=brown,lightgray:window=,lightgray:shadow=,black:title=brown,lightgray:button=white,gray:actbutton=black,brown:compactbutton=black,lightgray:checkbox=black,lightgray:actcheckbox=black,brown:entry=black,lightgray:disentry=gray,lightgray:label=black,lightgray:listbox=black,lightgray:actlistbox=black,brown:sellistbox=brown,lightgray:actsellistbox=black,brown:textbox=black,lightgray:acttextbox=black,brown:emptyscale=,gray:fullscale=,brown:helpline=yellow,black:roottext=yellow,black"
+        export NEWT_COLORS="root=yellow,black:border=brown,lightgray:window=black,lightgray:shadow=black,black:title=brown,lightgray:button=black,lightgray:actbutton=black,brown:compactbutton=black,lightgray:checkbox=black,lightgray:actcheckbox=black,brown:entry=white,black:disentry=gray,lightgray:label=black,lightgray:listbox=black,lightgray:actlistbox=black,brown:sellistbox=white,black:actsellistbox=black,brown:textbox=black,lightgray:acttextbox=black,brown:emptyscale=white,black:fullscale=black,brown:helpline=yellow,black:roottext=yellow,black"
     else
         export UVB_BRAND_TITLE="Ubuntu"
-        export NEWT_COLORS="root=,magenta:border=brightred,lightgray:window=,lightgray:shadow=,black:title=brightred,lightgray:button=white,gray:actbutton=white,brightred:compactbutton=black,lightgray:checkbox=black,lightgray:actcheckbox=white,brightred:entry=black,lightgray:disentry=gray,lightgray:label=black,lightgray:listbox=black,lightgray:actlistbox=white,brightred:sellistbox=brightred,lightgray:actsellistbox=white,brightred:textbox=black,lightgray:acttextbox=white,brightred:emptyscale=,gray:fullscale=,brightred:helpline=white,magenta:roottext=brightred,magenta"
+        export NEWT_COLORS="root=white,magenta:border=brightred,lightgray:window=black,lightgray:shadow=black,black:title=brightred,lightgray:button=black,lightgray:actbutton=white,brightred:compactbutton=black,lightgray:checkbox=black,lightgray:actcheckbox=white,brightred:entry=white,black:disentry=gray,lightgray:label=black,lightgray:listbox=black,lightgray:actlistbox=white,brightred:sellistbox=white,black:actsellistbox=white,brightred:textbox=black,lightgray:acttextbox=white,brightred:emptyscale=white,black:fullscale=white,brightred:helpline=white,magenta:roottext=white,magenta"
     fi
 
     if [[ "${UVB_UI_MODE:-cli}" == "tui" && "$(tui_tool)" == "dialog" ]]; then

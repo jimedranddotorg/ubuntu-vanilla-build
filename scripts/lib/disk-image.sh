@@ -9,7 +9,9 @@ IMG_LOOP_DEV=""
 IMG_MOUNT_DIR=""
 
 function disk_image_default_size_gb() {
-    if [[ "$UVB_IMAGE_KIND" == "removable" ]]; then
+    if is_tiny_profile; then
+        echo 8
+    elif [[ "$UVB_IMAGE_KIND" == "removable" ]]; then
         echo 16
     else
         echo 32
@@ -17,7 +19,9 @@ function disk_image_default_size_gb() {
 }
 
 function disk_image_min_size_gb() {
-    if [[ "$UVB_IMAGE_KIND" == "removable" ]]; then
+    if is_tiny_profile; then
+        echo 4
+    elif [[ "$UVB_IMAGE_KIND" == "removable" ]]; then
         echo 8
     else
         echo 10
@@ -368,16 +372,20 @@ function install_pkg() {
         grub_pkgs+=(grub-gfxpayload-lists grub-pc grub-pc-bin grub-efi-amd64-bin grub-efi-amd64-signed)
     fi
 
-    apt-get install -y \
-        sudo \
-        ubuntu-standard \
-        net-tools \
-        locales \
-        netplan.io \
-        dosfstools \
-        e2fsprogs \
-        parted \
-        "${grub_pkgs[@]}"
+    local -a base_disk_pkgs=(
+        sudo
+        net-tools
+        locales
+        netplan.io
+        dosfstools
+        e2fsprogs
+        parted
+    )
+    if ! is_tiny_profile; then
+        base_disk_pkgs+=(ubuntu-standard)
+    fi
+
+    apt-get install -y "${base_disk_pkgs[@]}" "${grub_pkgs[@]}"
 
     if [[ "${TARGET_NETWORK_STACK:-network-manager}" == "network-manager" ]]; then
         echo "=====> networking: NetworkManager"
@@ -386,8 +394,13 @@ function install_pkg() {
         echo "=====> networking: netplan + systemd-networkd"
     fi
 
-    echo "=====> installing kernel metapackage: $TARGET_KERNEL_PACKAGE"
-    apt-get install -y "$TARGET_KERNEL_PACKAGE"
+    if is_tiny_profile; then
+        echo "=====> Tiny profile: installing kernel ($TARGET_KERNEL_PACKAGE) with --no-install-recommends (skipping linux-firmware)"
+        apt-get install -y --no-install-recommends "$TARGET_KERNEL_PACKAGE"
+    else
+        echo "=====> installing kernel metapackage: $TARGET_KERNEL_PACKAGE"
+        apt-get install -y "$TARGET_KERNEL_PACKAGE"
+    fi
 
     if [[ "$UVB_IMAGE_KIND" == "cloud" || "$UVB_IMAGE_KIND" == "removable" ]]; then
         echo "=====> cloud-init: installing (cloud-init + cloud-guest-utils)"
@@ -403,6 +416,7 @@ function install_pkg() {
     configure_locale_and_keyboard
     configure_network_manager_conf
     apt-get clean -y
+    strip_tiny_rootfs
 }
 
 function detach_image_loop() {
@@ -647,7 +661,9 @@ function build_disk_image() {
     local arch="${TARGET_ARCH:-amd64}"
     local esp_mib=512
     local swap_mib=4096
-    if [[ "$UVB_IMAGE_KIND" == "removable" ]] && (( size_gb < 16 )); then
+    if (( size_gb < 8 )); then
+        swap_mib=1024
+    elif [[ "$UVB_IMAGE_KIND" == "removable" ]] && (( size_gb < 16 )); then
         swap_mib=2048
     fi
 

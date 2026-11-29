@@ -8,6 +8,7 @@ on:
       - "scripts/**"
       - ".github/workflows/ci.yml"
       - ".github/workflows/build-image.yml"
+      - ".github/workflows/build-tiny.yml"
   pull_request:
     branches: ["main"]
     paths:
@@ -15,6 +16,7 @@ on:
       - "scripts/**"
       - ".github/workflows/ci.yml"
       - ".github/workflows/build-image.yml"
+      - ".github/workflows/build-tiny.yml"
   workflow_dispatch:
 
 permissions:
@@ -100,6 +102,7 @@ jobs:
       - name: Help & validation smoke tests
         run: |
           ./start-here.sh --help >/dev/null
+          ./scripts/cli-installer/install-system --help >/dev/null
           for s in scripts/build*.sh; do
             "$s" --help >/dev/null
           done

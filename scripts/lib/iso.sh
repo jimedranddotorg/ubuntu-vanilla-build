@@ -5,7 +5,7 @@ HOST_CMD=(setup_host debootstrap run_chroot build_iso)
 CHROOT_CMD=(chroot_prepare install_pkg build_image finish_up)
 
 function default_target_package_remove() {
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" || "${TARGET_INSTALLER:-calamares}" == "cli" ]]; then
+    if is_cli_like_profile || [[ "${TARGET_INSTALLER:-calamares}" == "cli" ]]; then
         echo "casper discover laptop-detect os-prober"
     else
         echo "calamares casper discover laptop-detect os-prober"
@@ -15,7 +15,7 @@ function default_target_package_remove() {
 function iso_check_settings() {
     local requested_installer="${TARGET_INSTALLER:-}"
     export TARGET_INSTALLER="${TARGET_INSTALLER:-calamares}"
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" ]]; then
+    if is_cli_like_profile; then
         export TARGET_INSTALLER="cli"
     elif [[ "${TARGET_DESKTOP:-gnome}" == "cosmic" ]]; then
         if [[ "$requested_installer" == "calamares" ]]; then
@@ -116,7 +116,7 @@ function install_cli_installer_into_live() {
         echo "  WARN  /root/install-system was not copied into chroot; skipping /usr/local/bin/install-system." >&2
     fi
 
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" || "${TARGET_INSTALLER:-calamares}" == "cli" ]]; then
+    if ! is_tiny_profile && { is_cli_like_profile || [[ "${TARGET_INSTALLER:-calamares}" == "cli" ]]; }; then
         install -d /etc/profile.d
         cat <<'EOF' > /etc/profile.d/99-uvb-live-cli.sh
 if [ -f /cdrom/casper/filesystem.squashfs ] && grep -qw 'boot=casper' /proc/cmdline 2>/dev/null; then
@@ -140,7 +140,7 @@ function install_pkg() {
     fi
 
     local -a net_pkgs=(net-tools)
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" ]]; then
+    if is_cli_like_profile; then
         net_pkgs+=(netplan.io)
         if [[ "${TARGET_NETWORK_STACK:-networkd}" == "network-manager" ]]; then
             net_pkgs+=(network-manager)
@@ -151,11 +151,7 @@ function install_pkg() {
 
     local -a base_pkgs=(
         sudo
-        ubuntu-standard
         casper
-        discover
-        laptop-detect
-        os-prober
         locales
         whiptail
         gdisk
@@ -164,24 +160,37 @@ function install_pkg() {
         binutils
         dosfstools
         e2fsprogs
-        btrfs-progs
-        xfsprogs
-        ntfs-3g
         parted
         rsync
         squashfs-tools
     )
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" != "cli" ]]; then
+    if ! is_tiny_profile; then
+        base_pkgs+=(
+            ubuntu-standard
+            discover
+            laptop-detect
+            os-prober
+            btrfs-progs
+            xfsprogs
+            ntfs-3g
+        )
+    fi
+    if ! is_cli_like_profile; then
         base_pkgs+=(gparted)
     fi
 
     apt-get install -y "${base_pkgs[@]}" "${net_pkgs[@]}" "${grub_pkgs[@]}"
 
-    echo "=====> installing kernel metapackage: $TARGET_KERNEL_PACKAGE"
-    apt-get install -y "$TARGET_KERNEL_PACKAGE"
+    if is_tiny_profile; then
+        echo "=====> Tiny profile: installing kernel ($TARGET_KERNEL_PACKAGE) with --no-install-recommends (skipping linux-firmware)"
+        apt-get install -y --no-install-recommends "$TARGET_KERNEL_PACKAGE"
+    else
+        echo "=====> installing kernel metapackage: $TARGET_KERNEL_PACKAGE"
+        apt-get install -y "$TARGET_KERNEL_PACKAGE"
+    fi
 
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" ]]; then
-        echo "=====> CLI/TTY-only ISO: skipping Calamares GUI installer"
+    if is_cli_like_profile; then
+        echo "=====> ${TARGET_IMAGE_PROFILE^^} ISO: skipping Calamares GUI installer"
         if [[ "${TARGET_NETWORK_STACK:-networkd}" == "networkd" ]]; then
             install -d /etc/netplan
             cat <<'EOF' > /etc/netplan/01-dhcp-all.yaml
@@ -218,6 +227,7 @@ EOF
     configure_locale_and_keyboard
     configure_network_manager_conf
     apt-get clean -y
+    strip_tiny_rootfs
 }
 
 function _pick_efi_binary() {
@@ -287,6 +297,22 @@ function build_image() {
         fi
     fi
 
+    local tiny_toram_entry=""
+    if is_tiny_profile; then
+        local _tiny_mac=""
+        if [[ "$UVB_DISTRO" == "ubuntu" && "${TARGET_SECURITY:-apparmor}" == "selinux" ]]; then
+            _tiny_mac=" apparmor=0 security=selinux noautorelabel"
+        fi
+        tiny_toram_entry="$(cat <<TORAM_EOF
+
+menuentry "${GRUB_LIVEBOOT_LABEL} (Tiny Core RAM Mode — Copy to RAM / toram)" {
+    linux /casper/vmlinuz boot=casper toram nopersistent${_tiny_mac} quiet ---
+    initrd /casper/initrd
+}
+TORAM_EOF
+)"
+    fi
+
     if [[ "$UVB_DISTRO" == "popos" && "$pop_grub_theme_copied" -eq 1 ]]; then
         local live_entry_header="menuentry \"$GRUB_LIVEBOOT_LABEL\" --class pop-os --class gnu-linux --class os {"
         if [[ "$arch" == "arm64" ]]; then
@@ -316,6 +342,7 @@ ${live_entry_header}
     linux /casper/vmlinuz boot=casper nopersistent quiet splash ---
     initrd /casper/initrd
 }
+${tiny_toram_entry}
 
 menuentry "Check the disc for defects" {
     linux /casper/vmlinuz boot=casper integrity-check quiet splash ---
@@ -357,6 +384,7 @@ ${live_entry_header}
     linux /casper/vmlinuz boot=casper nopersistent quiet splash ---
     initrd /casper/initrd
 }
+${tiny_toram_entry}
 
 menuentry "Check the disc for defects" {
     linux /casper/vmlinuz boot=casper integrity-check quiet splash ---
@@ -396,6 +424,7 @@ menuentry "$GRUB_LIVEBOOT_LABEL" {
     linux /casper/vmlinuz boot=casper nopersistent${live_mac_args} quiet splash ---
     initrd /casper/initrd
 }
+${tiny_toram_entry}
 
 menuentry "Check the disc for defects" {
     linux /casper/vmlinuz boot=casper integrity-check${live_mac_args} quiet splash ---
@@ -428,6 +457,7 @@ menuentry "$GRUB_LIVEBOOT_LABEL" {
     linux /casper/vmlinuz boot=casper nopersistent${live_mac_args} quiet splash ---
     initrd /casper/initrd
 }
+${tiny_toram_entry}
 
 menuentry "Check the disc for defects" {
     linux /casper/vmlinuz boot=casper integrity-check${live_mac_args} quiet splash ---
@@ -694,7 +724,10 @@ function iso_print_build_result() {
     echo "  Next steps:"
     echo "    Write the ISO to a USB stick (dd / Ventoy / Rufus / balenaEtcher) or boot"
     echo "    it in a VM. Every ISO includes /usr/local/bin/install-system for TTY installs."
-    if [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" ]]; then
+    if is_tiny_profile; then
+        echo "    Tiny CLI ISO: choose Standard Live Mode or RAM Mode (toram) in GRUB;"
+        echo "    use 'tce-load -wi <pkg>', 'tce-ab', 'filetool -b', or 'sudo install-system'."
+    elif [[ "${TARGET_IMAGE_PROFILE:-desktop}" == "cli" ]]; then
         echo "    CLI/TTY-only ISO: boots to a live TTY console; run 'sudo install-system'."
     elif [[ "${TARGET_INSTALLER:-calamares}" == "cli" ]]; then
         echo "    Desktop uses CLI installer: open a terminal and run 'sudo install-system'."

@@ -1,0 +1,334 @@
+name: Build Tiny CLI Image (Ubuntu / Pop!_OS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      distro:
+        description: "Target distribution (or 'both' to build Ubuntu & Pop!_OS in parallel)"
+        type: choice
+        options:
+          - ubuntu
+          - popos
+          - both
+        default: ubuntu
+      output:
+        description: "Output artifact type"
+        type: choice
+        options:
+          - iso
+          - img
+          - vm
+          - removable
+        default: iso
+      release:
+        description: "Target suite (Pop!_OS supports noble & resolute only)"
+        type: choice
+        options:
+          - noble
+          - resolute
+          - devel
+        default: noble
+      arch:
+        description: "Target CPU architecture (or 'both' for amd64 + arm64 matrix)"
+        type: choice
+        options:
+          - amd64
+          - arm64
+          - both
+        default: amd64
+      kernel:
+        description: "Kernel flavor (auto = system76 on Pop!_OS amd64, generic otherwise)"
+        type: choice
+        options:
+          - auto
+          - generic
+          - lowlatency
+          - system76
+        default: auto
+      network_stack:
+        description: "Network stack for Tiny CLI"
+        type: choice
+        options:
+          - networkd
+          - network-manager
+        default: networkd
+      security:
+        description: "Security MAC framework (Ubuntu only: apparmor or selinux)"
+        type: choice
+        options:
+          - apparmor
+          - selinux
+        default: apparmor
+      openssh_server:
+        description: "OpenSSH server (auto = enabled on cloud img, off otherwise)"
+        type: choice
+        options:
+          - auto
+          - enable
+          - disable
+        default: auto
+      pacstall:
+        description: "Install Pacstall (off by default on Tiny CLI to keep image ultra-small)"
+        type: boolean
+        default: false
+      firmware:
+        description: "Disk image firmware (auto = hybrid on amd64 removable, else uefi)"
+        type: choice
+        options:
+          - auto
+          - uefi
+          - hybrid
+        default: auto
+      disk_size_gb:
+        description: "Disk image size in GB (blank = 8 GB default for Tiny CLI, min 4 GB)"
+        type: string
+        default: ""
+      vm_formats:
+        description: "VM export formats (when output = vm)"
+        type: choice
+        options:
+          - qcow2
+          - all
+          - vdi
+          - vmdk
+          - vhdx
+          - none
+        default: qcow2
+      locale:
+        description: "System locale (e.g. en_US.UTF-8)"
+        type: string
+        default: en_US.UTF-8
+      keyboard_layout:
+        description: "Keyboard layout code (e.g. us, de)"
+        type: string
+        default: us
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-tiny-${{ inputs.distro }}-${{ inputs.output }}-${{ inputs.release }}-${{ inputs.arch }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-matrix:
+    name: Resolve Tiny CLI Build Matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Build matrix JSON
+        id: set-matrix
+        env:
+          IN_DISTRO: ${{ inputs.distro }}
+          IN_RELEASE: ${{ inputs.release }}
+          IN_ARCH: ${{ inputs.arch }}
+          IN_KERNEL: ${{ inputs.kernel }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+
+          distro_in = os.environ["IN_DISTRO"]
+          rel = os.environ["IN_RELEASE"]
+          arch_in = os.environ["IN_ARCH"]
+          kern_in = os.environ["IN_KERNEL"]
+
+          distros = ["ubuntu", "popos"] if distro_in == "both" else [distro_in]
+          archs = ["amd64", "arm64"] if arch_in == "both" else [arch_in]
+
+          include = []
+          for d in distros:
+              if d == "popos" and rel == "devel":
+                  if distro_in == "popos":
+                      print("::error::Pop!_OS does not support the 'devel' suite. Choose 'noble' or 'resolute'.", file=sys.stderr)
+                      sys.exit(1)
+                  continue
+              for a in archs:
+                  if kern_in == "auto":
+                      k = "system76" if (d == "popos" and a == "amd64") else "generic"
+                  else:
+                      if kern_in == "system76" and (d != "popos" or a == "arm64"):
+                          if distro_in != "both" and arch_in != "both":
+                              print("::error::Kernel 'system76' is only supported on Pop!_OS amd64.", file=sys.stderr)
+                              sys.exit(1)
+                          k = "generic"
+                      else:
+                          k = kern_in
+                  runner = "ubuntu-24.04-arm" if a == "arm64" else "ubuntu-24.04"
+                  include.append({"distro": d, "arch": a, "kernel": k, "runner": runner})
+
+          if not include:
+              print("::error::No valid (distro, arch) combinations resolved.", file=sys.stderr)
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"matrix={json.dumps({'include': include})}\n")
+          PY
+
+  build-tiny:
+    needs: prepare-matrix
+    name: Tiny CLI ${{ matrix.distro }}-${{ inputs.output }} (${{ inputs.release }}/${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
+    env:
+      IN_DISTRO: ${{ matrix.distro }}
+      IN_ARCH: ${{ matrix.arch }}
+      IN_KERNEL: ${{ matrix.kernel }}
+      IN_OUTPUT: ${{ inputs.output }}
+      IN_RELEASE: ${{ inputs.release }}
+      IN_NETWORK_STACK: ${{ inputs.network_stack }}
+      IN_SECURITY: ${{ inputs.security }}
+      IN_OPENSSH_SERVER: ${{ inputs.openssh_server }}
+      IN_PACSTALL: ${{ inputs.pacstall }}
+      IN_FIRMWARE: ${{ inputs.firmware }}
+      IN_DISK_SIZE_GB: ${{ inputs.disk_size_gb }}
+      IN_VM_FORMATS: ${{ inputs.vm_formats }}
+      IN_LOCALE: ${{ inputs.locale }}
+      IN_KEYBOARD_LAYOUT: ${{ inputs.keyboard_layout }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare runner disk space and directories
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          ws_base="${RUNNER_TEMP}/uvb-ws"
+          out_base="${RUNNER_TEMP}/uvb-out"
+          if [[ -d /mnt && -w /mnt ]]; then
+            mnt_avail="$(df -Pm /mnt | awk 'NR==2 {print $4}')"
+            tmp_avail="$(df -Pm "${RUNNER_TEMP}" | awk 'NR==2 {print $4}')"
+            if [[ "$mnt_avail" =~ ^[0-9]+$ && "$tmp_avail" =~ ^[0-9]+$ ]] && (( mnt_avail > tmp_avail )); then
+              ws_base="/mnt/uvb-ws"
+              out_base="/mnt/uvb-out"
+            fi
+          fi
+          mkdir -p "$ws_base" "$out_base"
+          echo "UVB_WS_BASE=${ws_base}" >> "$GITHUB_ENV"
+          echo "UVB_OUT_BASE=${out_base}" >> "$GITHUB_ENV"
+          df -h "$ws_base"
+
+      - name: Install host build dependencies
+        run: |
+          set -euo pipefail
+          pkgs=(debootstrap zstd)
+          case "$IN_OUTPUT" in
+            iso)           pkgs+=(squashfs-tools xorriso) ;;
+            img|removable) pkgs+=(parted dosfstools e2fsprogs rsync) ;;
+            vm)            pkgs+=(parted dosfstools e2fsprogs rsync qemu-utils) ;;
+          esac
+          sudo apt-get update
+          sudo apt-get install -y "${pkgs[@]}"
+
+      - name: Build Tiny CLI image
+        run: |
+          set -euo pipefail
+          case "${IN_DISTRO}-${IN_OUTPUT}" in
+            ubuntu-iso)       builder="./scripts/build.sh" ;;
+            ubuntu-img)       builder="./scripts/build-img.sh" ;;
+            ubuntu-vm)        builder="./scripts/build-vm.sh" ;;
+            ubuntu-removable) builder="./scripts/build-removable.sh" ;;
+            popos-iso)        builder="./scripts/build-popos.sh" ;;
+            popos-img)        builder="./scripts/build-popos-img.sh" ;;
+            popos-vm)         builder="./scripts/build-popos-vm.sh" ;;
+            popos-removable)  builder="./scripts/build-popos-removable.sh" ;;
+            *) echo "::error::Unsupported target ${IN_DISTRO}-${IN_OUTPUT}"; exit 1 ;;
+          esac
+
+          args=(
+            --advanced
+            --no-interactive
+            --no-color
+            --no-screen
+            "--release=${IN_RELEASE}"
+            "--arch=${IN_ARCH}"
+            "--profile=tiny"
+            "--kernel=${IN_KERNEL}"
+            "--network=${IN_NETWORK_STACK}"
+          )
+
+          if [[ "$IN_DISTRO" == "ubuntu" ]]; then
+            args+=("--security=${IN_SECURITY}")
+          fi
+
+          if [[ "$IN_PACSTALL" == "true" ]]; then
+            args+=(--pacstall)
+          else
+            args+=(--no-pacstall)
+          fi
+
+          case "$IN_OPENSSH_SERVER" in
+            enable)  args+=(--openssh-server) ;;
+            disable) args+=(--no-openssh-server) ;;
+          esac
+
+          if [[ "$IN_OUTPUT" != "iso" ]]; then
+            if [[ "$IN_FIRMWARE" != "auto" ]]; then
+              if [[ "$IN_ARCH" == "arm64" && "$IN_FIRMWARE" == "hybrid" ]]; then
+                args+=(--firmware=uefi)
+              else
+                args+=("--firmware=${IN_FIRMWARE}")
+              fi
+            fi
+            [[ -n "$IN_DISK_SIZE_GB" ]] && args+=("--disk-size=${IN_DISK_SIZE_GB}")
+            [[ "$IN_OUTPUT" == "vm" ]] && args+=("--formats=${IN_VM_FORMATS}")
+          fi
+
+          [[ -n "$IN_LOCALE" ]] && args+=("--locale=${IN_LOCALE}")
+          [[ -n "$IN_KEYBOARD_LAYOUT" ]] && args+=("--keyboard-layout=${IN_KEYBOARD_LAYOUT}")
+
+          export UBUNTU_VANILLA_WORKSPACE="$UVB_WS_BASE"
+          export UVB_OUTPUT_DIR="$UVB_OUT_BASE"
+          "$builder" "${args[@]}" -
+
+      - name: Verify checksums and prepare artifacts
+        run: |
+          set -euo pipefail
+          cd "$UVB_OUT_BASE"
+          shopt -s nullglob
+
+          for sum_file in *.sha256; do
+            sha256sum -c "$sum_file"
+          done
+
+          for img in *.img; do
+            if [[ "$IN_OUTPUT" == "vm" && "$IN_VM_FORMATS" != "none" ]]; then
+              rm -f -- "$img" "${img}.sha1" "${img}.sha256"
+            else
+              zstd -T0 --rm -q "$img"
+              rm -f -- "${img}.sha1" "${img}.sha256"
+              sha256sum "${img}.zst" > "${img}.zst.sha256"
+            fi
+          done
+
+          {
+            echo "## Tiny CLI Build Summary"
+            echo ""
+            echo "- **Target**: \`${IN_DISTRO} / ${IN_OUTPUT} (profile=tiny)\`"
+            echo "- **Release / Arch / Kernel**: \`${IN_RELEASE} / ${IN_ARCH} / ${IN_KERNEL}\`"
+            echo "- **Tiny Core Tools**: \`tce-load\`, \`tce-ab\`, \`filetool\` (\`mydata.tgz\`), Hybrid RAM (\`toram\`) + Standard boot"
+            echo ""
+            echo "### Artifacts"
+            ls -lh
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            cat *.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Tiny CLI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.distro }}-tiny-${{ inputs.output }}-${{ inputs.release }}-${{ matrix.arch }}
+          path: ${{ env.UVB_OUT_BASE }}/*
+          if-no-files-found: error
+          retention-days: 14
