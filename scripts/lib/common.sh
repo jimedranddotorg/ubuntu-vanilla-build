@@ -1521,16 +1521,23 @@ EOF
     block_snapd
     block_fwupd
 
-    apt-get install -y libterm-readline-gnu-perl systemd-sysv
+    apt-get install -y libterm-readline-gnu-perl systemd-sysv dbus udev kmod
 
     if [[ "$UVB_DISTRO" == "popos" ]]; then
         setup_pop_apt_repos
     fi
 
-    dbus-uuidgen > /etc/machine-id
+    install -d /var/lib/dbus
+    if command -v dbus-uuidgen >/dev/null 2>&1; then
+        dbus-uuidgen > /etc/machine-id
+    else
+        systemd-machine-id-setup
+    fi
     ln -fs /etc/machine-id /var/lib/dbus/machine-id
 
-    dpkg-divert --local --rename --add /sbin/initctl
+    if ! dpkg-divert --list /sbin/initctl 2>/dev/null | grep -q /sbin/initctl; then
+        dpkg-divert --local --rename --add /sbin/initctl
+    fi
     ln -sf /bin/true /sbin/initctl
 }
 
@@ -1550,13 +1557,17 @@ function finish_up() {
 }
 
 function configure_locale_and_keyboard() {
-    if [[ -n "${TARGET_LOCALE:-}" ]]; then
-        echo "=====> Configuring locale: ${TARGET_LOCALE}"
-        sed -i "s/^# *${TARGET_LOCALE}/${TARGET_LOCALE}/" /etc/locale.gen 2>/dev/null || true
-        echo "${TARGET_LOCALE}" >> /etc/locale.gen
+    local loc="${TARGET_LOCALE:-}"
+    if [[ -z "$loc" && ! -t 0 ]]; then
+        loc="en_US.UTF-8"
+    fi
+    if [[ -n "$loc" ]]; then
+        echo "=====> Configuring locale: ${loc}"
+        sed -i "s/^# *${loc}/${loc}/" /etc/locale.gen 2>/dev/null || true
+        echo "${loc}" >> /etc/locale.gen
         sort -u -o /etc/locale.gen /etc/locale.gen
-        echo "locales locales/default_environment_locale select ${TARGET_LOCALE}" | debconf-set-selections
-        echo "locales locales/locales_to_be_generated multiselect ${TARGET_LOCALE}" | debconf-set-selections
+        echo "locales locales/default_environment_locale select ${loc}" | debconf-set-selections
+        echo "locales locales/locales_to_be_generated multiselect ${loc}" | debconf-set-selections
         dpkg-reconfigure --frontend=noninteractive locales
     else
         dpkg-reconfigure locales
@@ -1576,7 +1587,7 @@ function configure_locale_and_keyboard() {
 }
 
 function configure_network_manager_conf() {
-    if [[ "${TARGET_NETWORK_STACK:-network-manager}" != "network-manager" ]]; then
+    if [[ "${TARGET_NETWORK_STACK:-network-manager}" != "network-manager" ]] || ! dpkg -s network-manager >/dev/null 2>&1; then
         return 0
     fi
     install -d /etc/NetworkManager

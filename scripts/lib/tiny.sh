@@ -55,6 +55,65 @@ function unblock_tiny_build_pins() {
     rm -f /etc/apt/preferences.d/tiny-nofirmware-build.pref
 }
 
+function install_tiny_kernel() {
+    local meta_pkg="${1:-$TARGET_KERNEL_PACKAGE}"
+    echo "=====> Tiny profile: resolving kernel image & modules from '${meta_pkg}' (skipping linux-firmware & linux-headers) ..."
+
+    # Walk up to 3 levels of Depends from $meta_pkg to find concrete versioned
+    # linux-image-<abi> and linux-modules(-extra)-<abi> packages, avoiding the
+    # top-level metapackage wrapper that hard-Depends on linux-firmware and linux-headers.
+    local -a queue=("$meta_pkg")
+    local -a seen=()
+    local -a k_pkgs=()
+    local depth=0 cur dep s
+
+    while (( depth < 4 && ${#queue[@]} > 0 )); do
+        local -a next_queue=()
+        for cur in "${queue[@]}"; do
+            seen+=("$cur")
+            while IFS= read -r dep; do
+                [[ -n "$dep" ]] || continue
+                if [[ "$dep" =~ ^linux-(image|modules|modules-extra)-[0-9] ]]; then
+                    local already=0
+                    for s in "${k_pkgs[@]+"${k_pkgs[@]}"}"; do
+                        [[ "$s" == "$dep" ]] && { already=1; break; }
+                    done
+                    (( already == 0 )) && k_pkgs+=("$dep")
+                elif [[ "$dep" =~ ^linux-(image|generic|lowlatency|system76|virtual) ]]; then
+                    local visited=0
+                    for s in "${seen[@]+"${seen[@]}"}" "${next_queue[@]+"${next_queue[@]}"}"; do
+                        [[ "$s" == "$dep" ]] && { visited=1; break; }
+                    done
+                    (( visited == 0 )) && next_queue+=("$dep")
+                fi
+            done < <(apt-cache depends "$cur" 2>/dev/null | awk '/^[[:space:]]*Depends:/ {print $2}' | sed 's/^<//; s/>$//')
+        done
+        queue=("${next_queue[@]+"${next_queue[@]}"}")
+        depth=$(( depth + 1 ))
+    done
+
+    if (( ${#k_pkgs[@]} > 0 )); then
+        echo "=====> Tiny profile: installing resolved kernel packages: ${k_pkgs[*]}"
+        apt-get install -y --no-install-recommends "${k_pkgs[@]}"
+    else
+        echo "  WARN  Could not resolve versioned linux-image-* from '${meta_pkg}'; unblocking firmware pin for fallback install." >&2
+        unblock_tiny_build_pins
+        apt-get install -y --no-install-recommends "$meta_pkg"
+    fi
+
+    if command -v update-initramfs >/dev/null 2>&1; then
+        local k kver
+        for k in /boot/vmlinuz-*; do
+            [[ -e "$k" ]] || continue
+            kver="${k##*/vmlinuz-}"
+            if [[ ! -f "/boot/initrd.img-${kver}" ]]; then
+                echo "=====> Tiny profile: generating initramfs for kernel ${kver} ..."
+                update-initramfs -c -k "$kver" || update-initramfs -u -k "$kver" || true
+            fi
+        done
+    fi
+}
+
 function install_tiny_core_suite() {
     is_tiny_profile || return 0
     echo "=====> Tiny profile: installing tce-load, tce-ab, filetool, and Tiny Core MOTD ..."

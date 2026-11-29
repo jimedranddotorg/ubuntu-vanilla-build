@@ -374,6 +374,20 @@ function install_pkg() {
 
     local -a base_disk_pkgs=(
         sudo
+        initramfs-tools
+        busybox-initramfs
+        xz-utils
+        zstd
+        udev
+        kmod
+        dbus
+        systemd-resolved
+        iproute2
+        iputils-ping
+        kbd
+        console-setup
+        fdisk
+        gdisk
         net-tools
         locales
         netplan.io
@@ -395,8 +409,7 @@ function install_pkg() {
     fi
 
     if is_tiny_profile; then
-        echo "=====> Tiny profile: installing kernel ($TARGET_KERNEL_PACKAGE) with --no-install-recommends (skipping linux-firmware)"
-        apt-get install -y --no-install-recommends "$TARGET_KERNEL_PACKAGE"
+        install_tiny_kernel "$TARGET_KERNEL_PACKAGE"
     else
         echo "=====> installing kernel metapackage: $TARGET_KERNEL_PACKAGE"
         apt-get install -y "$TARGET_KERNEL_PACKAGE"
